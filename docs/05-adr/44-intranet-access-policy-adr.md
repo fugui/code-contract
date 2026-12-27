@@ -19,7 +19,7 @@
 | 契约事件 | 本人私有环境沿用所有权。专用共享测试环境按第 2 节配置一次，重录、重试无需找管理员 | 环境首次启用、是否允许 CI、关闭或更换租户时由管理员决定 |
 | 黄金用例、变异与回归 | 无基线维护权限时默认保存为 `DRAFT`，本人可改参、试跑和查看差异。草稿不影响默认 CI | 改变团队生效用例时统一校验基线维护权限，展示受影响套件和门禁，一次提交生效 |
 | 契约池、版本发布、源码整改 | 查阅、离线预览、比较和静态扫描自助完成。自动生成变更摘要和校验和 | 公共发布由管理员确认，整改由对应负责人或管理员核对并冻结。相同范围、同一操作人的选择合并提交，输入改变时只重看变化部分 |
-| Git 与 MR | 开发者直接执行不回写 Git 的检查。检查结果页明确区分本地预检与正式重跑 | [正式重跑](../../internal/server/gitclient/mr_runner.go)可能回写评论和提交状态。保留管理权限，人工豁免只填一次原因 |
+| Git 与 MR | 开发者直接执行不回写 Git 的检查。检查结果页明确区分本地预检与正式重跑 | [正式重跑](../../internal/server/gitclient/mrgate/mr_runner.go)可能回写评论和提交状态。保留管理权限，人工豁免只填一次原因 |
 | 部署、集成与机器操作 | 运维一次配置主控来源、可信内网目的地址和产品凭据，认领码按需启用。页面提供连通性诊断，任务自动选用已配置的集成 | 管理员接入或轮换凭据，普通成员无需转贴密钥。CI、整改执行器、Webhook 和 Agent 各自校验调用来源 |
 
 这里的“直接”表示在已有权限内点击业务动作即可。服务端每次核对会话、资源归属和执行条件，后台完成审计与脱敏。新增功能沿用现有角色，默认不增加审批、二次登录或权限开关。可参考 [OWASP 授权指南中的逐请求校验](https://cheatsheetseries.owasp.org/cheatsheets/Authorization_Cheat_Sheet.html#validate-the-permissions-on-every-request)。
@@ -33,7 +33,7 @@
 沿用 [ADR-39 D5、D6](./39-recorded-rpc-mutation-derived-golden-cases-and-ux-adr.md) 的条目状态模型。`DRAFT` 属于[用例条目](../../models/golden_suite.go)，套件仍只有 `ACTIVE` 和 `ARCHIVED` 两种状态。
 
 - **保存与试跑**　[普通固化](../../handlers/golden_suite_handler.go)与[变异保存](../../handlers/mutation_workbench_handler.go)采用相同规则。成员可以新建只含草稿的套件或追加本人草稿。无维护权限时，默认保存草稿并明确显示状态。显式请求写入生效基线却无权操作时返回 `403`。试跑保留 `SINGLE_DEBUG`，不计入团队回归。
-- **维护权限**　沿用 [canManageGoldenSuiteActiveItems](../../handlers/mutation_workbench_handler.go#L68-L85) 和[关联人判定](../../internal/server/topology/element_rbac.go#L295-L322)。管理员可维护基线。对套件架构进程关联的任一模块，该模块的负责人、相关开发者以及上级各层架构元素的负责人也可维护。直接新增或修改生效条目、转正、停用、删除生效条目和 `ACTIVE → DRAFT` 均检查权限，批量操作同样适用。此权限不扩展服务认领范围。
+- **维护权限**　沿用 [canManageGoldenSuiteActiveItems](../../handlers/mutation_workbench_handler.go#L68-L85) 和[关联人判定](../../internal/server/topology/archsnap/element_rbac.go#L295-L322)。管理员可维护基线。对套件架构进程关联的任一模块，该模块的负责人、相关开发者以及上级各层架构元素的负责人也可维护。直接新增或修改生效条目、转正、停用、删除生效条目和 `ACTIVE → DRAFT` 均检查权限，批量操作同样适用。此权限不扩展服务认领范围。
 - **默认 CI**　[门禁选择套件](../../handlers/gate_handler.go#L355-L393)时，先限定当前产品和目标架构进程，再从至少有一条 `ACTIVE` 用例的 `ACTIVE` 套件中按 ID 降序取首个。无候选时返回 `404 SUITE_NOT_FOUND`。显式指定套件时只检查该套件，若其处于生效态却无生效条目，返回 `400` 并说明原因，门禁记录 `SUITE_EMPTY`。不自动改用其他套件。
 
 ### 1.3 两项可以暂缓的设计

@@ -389,15 +389,15 @@ func TestCatalogGoldenCoverageAndUnprotectedFilter_O1ZeroBytea(t *testing.T) {
 func TestCatalogCoverage_InstancePriorityAndRadarShortNameExactConvergence(t *testing.T) {
 	// 1. 验证 lookupCatalogServiceCoverage 优先匹配实例 serviceName，防止单实例黄金用例串扰至同契约其他实例
 	covMap := map[string]*catalogGoldenCoverage{
-		"demo.payment.PaymentService": {suiteCount: 1, itemCount: 5, coveredMethods: 5, latestRegressionStatus: models.ReplayResultPass},
-		"PaymentService-Alipay":       {suiteCount: 1, itemCount: 2, coveredMethods: 2, latestRegressionStatus: models.ReplayResultFailed},
+		"demo.payment.PaymentService": {SuiteCount: 1, ItemCount: 5, CoveredMethods: 5, LatestRegressionStatus: models.ReplayResultPass},
+		"PaymentService-Alipay":       {SuiteCount: 1, ItemCount: 2, CoveredMethods: 2, LatestRegressionStatus: models.ReplayResultFailed},
 	}
 	alipayCov, ok := lookupCatalogServiceCoverage(covMap, "demo.payment.PaymentService", "PaymentService-Alipay")
-	if !ok || alipayCov.coveredMethods != 2 || alipayCov.latestRegressionStatus != models.ReplayResultFailed {
+	if !ok || alipayCov.CoveredMethods != 2 || alipayCov.LatestRegressionStatus != models.ReplayResultFailed {
 		t.Fatalf("Alipay 实例应优先命中实例专属覆盖率，实际: %+v (ok=%v)", alipayCov, ok)
 	}
 	wechatCov, ok := lookupCatalogServiceCoverage(covMap, "demo.payment.PaymentService", "PaymentService-WeChat")
-	if !ok || wechatCov.coveredMethods != 5 {
+	if !ok || wechatCov.CoveredMethods != 5 {
 		t.Fatalf("无实例专属覆盖时应回退至契约名，实际: %+v (ok=%v)", wechatCov, ok)
 	}
 

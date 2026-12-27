@@ -9,7 +9,7 @@ import (
 
 	"code-common/backend/gitsync"
 	"code-contract/config"
-	"code-contract/internal/server/security"
+	"code-contract/pkg/secretbox"
 
 	"gorm.io/datatypes"
 	"gorm.io/gorm"
@@ -337,7 +337,7 @@ func (g *GitRepo) SetCredentials(plain string) error {
 		g.CredentialHint = ""
 		return nil
 	}
-	enc, err := security.EncryptSecret(trimmed)
+	enc, err := secretbox.EncryptSecret(trimmed)
 	if err != nil {
 		return err
 	}
@@ -351,7 +351,7 @@ func (g *GitRepo) DecryptCredentials() (string, error) {
 	if strings.TrimSpace(g.CredentialsEnc) == "" {
 		return "", nil
 	}
-	return security.DecryptSecret(g.CredentialsEnc)
+	return secretbox.DecryptSecret(g.CredentialsEnc)
 }
 
 // SetWebhookSecret 使用 CONTRACT_CRYPTO_KEY 通过 AES-256-GCM 加密 Webhook Secret
@@ -361,7 +361,7 @@ func (g *GitRepo) SetWebhookSecret(plain string) error {
 		g.WebhookSecretEnc = ""
 		return nil
 	}
-	enc, err := security.EncryptSecret(trimmed)
+	enc, err := secretbox.EncryptSecret(trimmed)
 	if err != nil {
 		return err
 	}
@@ -374,7 +374,7 @@ func (g *GitRepo) DecryptWebhookSecret() (string, error) {
 	if strings.TrimSpace(g.WebhookSecretEnc) == "" {
 		return "", nil
 	}
-	return security.DecryptSecret(g.WebhookSecretEnc)
+	return secretbox.DecryptSecret(g.WebhookSecretEnc)
 }
 
 // ToRedactedDTO 转换为严格脱敏 API 视图对象

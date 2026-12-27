@@ -18,7 +18,6 @@ import (
 var (
 	ErrFetchDisabled  = errors.New("未启用私有引用联网权限")
 	ErrRefMissing     = errors.New("远端不存在指定引用")
-	ErrRefConflict    = errors.New("同名本地缓存引用不一致")
 	ErrNotCommit      = errors.New("引用无法解析为提交")
 	ErrInputChanged   = errors.New("契约池输入已变化，请重新预览")
 	ErrRepoAccess     = errors.New("远端仓库访问或鉴权失败")

@@ -8,6 +8,7 @@ import (
 	"sync"
 	"time"
 
+	"code-contract/internal/server/gitclient/mrgate"
 	"code-contract/internal/server/versions"
 	"code-contract/models"
 	"gorm.io/gorm"
@@ -28,6 +29,18 @@ func InitGlobalMRMergeScheduler(sched *SyncScheduler, debounce time.Duration) {
 	globalMRMergeSched = sched
 	globalMRMergeDebounce = debounce
 	globalMRMergeMu.Unlock()
+	if sched == nil {
+		mrgate.SetMRMergeVersionEnqueuer(nil)
+	} else {
+		mrgate.SetMRMergeVersionEnqueuer(func(productID, versionID uint, platformRepoID, repoID uint64) bool {
+			return EnqueueGlobalMRMergeVersion(VersionTarget{
+				ProductID:      productID,
+				VersionID:      versionID,
+				PlatformRepoID: platformRepoID,
+				RepoID:         repoID,
+			})
+		})
+	}
 }
 
 // EnqueueGlobalMRMergeVersion 将 MR 合入目标池统一投递至 SyncScheduler.EnqueueVersion（按 VersionID 去重去抖）。

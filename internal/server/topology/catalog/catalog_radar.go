@@ -1,0 +1,795 @@
+package catalog
+
+import (
+	"context"
+	"errors"
+	"sort"
+	"strings"
+
+	"code-contract/internal/server/topology/archsnap"
+	"code-contract/models"
+	"code-contract/pkg/agentproto"
+
+	"gorm.io/gorm"
+)
+
+// FiveStateRadarDTO 统一契约目录五态健康雷达（严格仅统计 SHARED + CONFIRMED 权威环境）
+type FiveStateRadarDTO struct {
+	ShadowLiveCount      int      `json:"shadow_live_count"`
+	UnclaimedOrphanCount int      `json:"unclaimed_orphan_count"`
+	PhantomProtoCount    int      `json:"phantom_proto_count"`
+	VanishedClaimedCount int      `json:"vanished_claimed_count"`
+	PlacementDriftCount  int      `json:"placement_drift_count"`
+	TotalCatalogServices int      `json:"total_catalog_services"`
+	AuthorityScopeOnly   bool     `json:"authority_scope_only"`
+	ShadowLiveServices   []string `json:"shadow_live_services,omitempty"`
+	UnclaimedOrphans     []string `json:"unclaimed_orphans,omitempty"`
+	PhantomProtos        []string `json:"phantom_protos,omitempty"`
+	VanishedClaimed      []string `json:"vanished_claimed,omitempty"`
+	PlacementDrifts      []string `json:"placement_drifts,omitempty"`
+}
+
+// UnifiedServiceCatalogDTO 统一契约服务目录行项目（融合 L1 物理放置、L2 逻辑认领、.pb 撮合与五态健康标签）
+type UnifiedServiceCatalogDTO struct {
+	ID                       uint64   `json:"id"`
+	ServiceName              string   `json:"service_name"`
+	BaseServiceName          string   `json:"base_service_name,omitempty"`
+	InstanceName             string   `json:"instance_name,omitempty"`
+	IsDefaultInstance        bool     `json:"is_default_instance,omitempty"`
+	Source                   string   `json:"source"`
+	ClaimStatus              string   `json:"claim_status"` // CLAIMED | UNCLAIMED | PHANTOM_ONLY
+	ModuleID                 *uint64  `json:"module_id,omitempty"`
+	ModuleCode               string   `json:"module_code,omitempty"`
+	ModuleName               string   `json:"module_name,omitempty"`
+	AutoClaimed              bool     `json:"auto_claimed,omitempty"`
+	ClaimLocked              bool     `json:"claim_locked,omitempty"`
+	ContractID               *uint64  `json:"contract_id,omitempty"`
+	ImplKey                  string   `json:"impl_key,omitempty"`
+	ProtoServiceName         string   `json:"proto_service_name,omitempty"`
+	ProtoSuggestedName       string   `json:"proto_suggested_name,omitempty"`
+	ProtoMatchConfidence     string   `json:"proto_match_confidence"`
+	ProtoConflictCandidates  []string `json:"proto_conflict_candidates,omitempty"`
+	ProtoStatus              string   `json:"proto_status"` // CONFIRMED | SUGGESTED | UNMATCHED
+	OperationCount           int      `json:"operation_count"`
+	SharedPlacementCount     int      `json:"shared_placement_count"`
+	ActiveArchProcessIDs     []uint64 `json:"active_arch_process_ids,omitempty"`
+	Transports               []string `json:"transports,omitempty"`
+	RecentRpcCount           int64    `json:"recent_rpc_count"`
+	RadarState               string   `json:"radar_state"`
+	RadarStates              []string `json:"radar_states,omitempty"`
+	GoldenSuiteCount         int      `json:"golden_suite_count"`
+	GoldenItemCount          int      `json:"golden_item_count"`
+	GoldenMethodCoverage     float64  `json:"golden_method_coverage"`
+	LatestRegressionStatus   string   `json:"latest_regression_status,omitempty"`
+	DesignOwnerElementID     *uint    `json:"design_owner_element_id,omitempty"`
+	DesignOwnerModuleCode    string   `json:"design_owner_module_code,omitempty"`
+	DesignOwnerModuleName    string   `json:"design_owner_module_name,omitempty"`
+	DesignOwnerSubsystemID   *uint    `json:"design_owner_subsystem_id,omitempty"`
+	DesignOwnerSubsystemName string   `json:"design_owner_subsystem_name,omitempty"`
+	OwnerMatchStatus         string   `json:"owner_match_status,omitempty"`
+	OwnerGapReason           string   `json:"owner_gap_reason,omitempty"`
+}
+
+// CatalogServicesQuery 统一契约服务目录检索条件
+type CatalogServicesQuery struct {
+	ProductID     uint
+	State         string
+	ProtoStatus   string
+	GoldenFilter  string
+	ArchProcessID uint64
+	Search        string
+	Page          int
+	PageSize      int
+}
+
+// CatalogServicesResponseDTO GET /api/catalog/services 响应载荷
+type CatalogServicesResponseDTO struct {
+	Radar    FiveStateRadarDTO          `json:"radar"`
+	Items    []UnifiedServiceCatalogDTO `json:"items"`
+	Total    int64                      `json:"total"`
+	Page     int                        `json:"page"`
+	PageSize int                        `json:"page_size"`
+}
+
+// CatalogCorrelateResult POST /api/catalog/correlate 三级撮合结果
+type CatalogCorrelateResult struct {
+	ExactMatched   int  `json:"exact_matched"`
+	SuggestedCount int  `json:"suggested_count"`
+	Reloaded       bool `json:"reloaded"`
+}
+
+type catalogEvalSnapshot struct {
+	radar *FiveStateRadarDTO
+	items []UnifiedServiceCatalogDTO
+}
+
+func evaluateCatalogAndRadar(ctx context.Context, db *gorm.DB, productID uint, userID uint, isAdmin bool, filterVisibility bool) (*catalogEvalSnapshot, error) {
+	snap, _ := archsnap.LoadProductArchSnapshot(db.WithContext(ctx), productID)
+
+	// 1. 查询当前产品全部 ModuleService
+	var allSvcs []models.ModuleService
+	if err := db.WithContext(ctx).Preload("Contract").Where("product_id = ?", productID).Order("id ASC").Find(&allSvcs).Error; err != nil {
+		return nil, err
+	}
+
+	// 2. 查询当前产品全部 ServicePlacement（携带 Agent.Scope 与 ArchProcess.Lifecycle）
+	var allPlacements []models.ServicePlacement
+	if err := db.WithContext(ctx).
+		Preload("Agent").
+		Preload("ArchProcess").
+		Joins("JOIN contract_agents AS pa ON pa.id = contract_service_placements.agent_id").
+		Where("pa.product_id = ?", productID).
+		Find(&allPlacements).Error; err != nil {
+		return nil, err
+	}
+
+	// 3. 查询当前产品权威 SHARED + CONFIRMED 订阅边（用于 PHANTOM_PROTO 判定）
+	var allDeps []models.ProcessDependency
+	if err := db.WithContext(ctx).
+		Preload("Agent").
+		Preload("ConsumerArchProcess").
+		Joins("JOIN contract_agents AS da ON da.id = contract_process_dependencies.agent_id").
+		Where("da.product_id = ? AND contract_process_dependencies.status <> ?", productID, models.PlacementStatusRetired).
+		Find(&allDeps).Error; err != nil {
+		return nil, err
+	}
+
+	// 4. 查询当前产品已激活 ProtoOperation 及对应设计期 ProtoFile 归属 (ADR-38 M64)
+	var activeOps []models.ProtoOperation
+	if err := db.WithContext(ctx).Where("product_id = ? AND is_active = true", productID).Find(&activeOps).Error; err != nil {
+		return nil, err
+	}
+	activeProtoOpCount := make(map[string]int)
+	designOwnerByProtoSvc := make(map[string]designServiceOwnerInfo)
+	schemaRepoByID := make(map[uint64]uint64)
+	if len(activeOps) > 0 {
+		schemaIDs := make([]uint64, 0)
+		seenSchema := make(map[uint64]bool)
+		for _, op := range activeOps {
+			activeProtoOpCount[op.ServiceName]++
+			if op.SchemaID > 0 && !seenSchema[op.SchemaID] {
+				seenSchema[op.SchemaID] = true
+				schemaIDs = append(schemaIDs, op.SchemaID)
+			}
+		}
+		var activeSchemas []models.ProtoSchema
+		if len(schemaIDs) > 0 {
+			_ = db.WithContext(ctx).Select("id, git_repo_id").Where("id IN ?", schemaIDs).Find(&activeSchemas).Error
+		}
+		repoIDSet := make(map[uint64]bool)
+		for _, sc := range activeSchemas {
+			if sc.GitRepoID != nil && *sc.GitRepoID > 0 {
+				schemaRepoByID[sc.ID] = *sc.GitRepoID
+				repoIDSet[*sc.GitRepoID] = true
+			}
+		}
+		if len(repoIDSet) > 0 {
+			repoIDs := make([]uint64, 0, len(repoIDSet))
+			for rid := range repoIDSet {
+				repoIDs = append(repoIDs, rid)
+			}
+			var pfiles []models.ProtoFile
+			if err := db.WithContext(ctx).Where("git_repo_id IN ? AND is_deleted = false AND is_external_copy = false", repoIDs).Find(&pfiles).Error; err == nil {
+				pfLookup := models.BuildProtoFileLookupMap(pfiles)
+				for _, op := range activeOps {
+					if _, exists := designOwnerByProtoSvc[op.ServiceName]; exists {
+						continue
+					}
+					if pf, ok := LookupProtoFileForOp(pfLookup, schemaRepoByID[op.SchemaID], op.ProtoFile); ok {
+						designOwnerByProtoSvc[op.ServiceName] = buildDesignServiceOwnerInfo(pf, snap)
+					}
+				}
+			}
+		}
+	} else {
+		for _, op := range activeOps {
+			activeProtoOpCount[op.ServiceName]++
+		}
+	}
+	matchIdx := BuildProtoMatchIndex(activeOps)
+
+	// 5. 轻量化聚合当前产品近期待归因/已采集 RPC 记录条数（按 service_name 分组，零 bytea 扫描）
+	type svcRpcAgg struct {
+		ServiceName string
+		Cnt         int64
+	}
+	var rpcCounts []svcRpcAgg
+	_ = db.WithContext(ctx).
+		Model(&models.RpcRecord{}).
+		Select("service_name, COUNT(*) AS cnt").
+		Where("product_id = ? AND service_name <> ''", productID).
+		Group("service_name").
+		Scan(&rpcCounts).Error
+	rpcCountMap := make(map[string]int64, len(rpcCounts))
+	for _, tc := range rpcCounts {
+		rpcCountMap[tc.ServiceName] += tc.Cnt
+		norm := archsnap.StripCSGPIDSuffix(tc.ServiceName)
+		if norm != tc.ServiceName {
+			rpcCountMap[norm] += tc.Cnt
+		}
+	}
+
+	// 6. 汇总每个 ModuleService 的权威放置与私有可见性
+	type svcPlacementAgg struct {
+		hasSharedEver       bool
+		hasSharedNonRetired bool
+		sharedActiveCount   int
+		sharedActiveArchIDs map[uint64]bool
+		transports          map[string]bool
+		hasPrivOwner        bool
+		hasAnyPriv          bool
+	}
+	plAggBySvcID := make(map[uint64]*svcPlacementAgg, len(allSvcs))
+	ensureAgg := func(id uint64) *svcPlacementAgg {
+		if a, ok := plAggBySvcID[id]; ok {
+			return a
+		}
+		a := &svcPlacementAgg{
+			sharedActiveArchIDs: make(map[uint64]bool),
+			transports:          make(map[string]bool),
+		}
+		plAggBySvcID[id] = a
+		return a
+	}
+
+	for _, pl := range allPlacements {
+		agg := ensureAgg(pl.ModuleServiceID)
+		isSharedAuth := pl.Agent != nil && pl.Agent.Scope == models.ScopeShared &&
+			pl.ArchProcess != nil && pl.ArchProcess.Lifecycle == models.ArchProcLifecycleConfirmed
+		if isSharedAuth {
+			agg.hasSharedEver = true
+			if pl.Status != models.PlacementStatusRetired {
+				agg.hasSharedNonRetired = true
+				agg.transports[pl.ObservedTransport] = true
+			}
+			if pl.Status == models.PlacementStatusActive {
+				agg.sharedActiveCount++
+				agg.sharedActiveArchIDs[pl.ArchProcessID] = true
+			}
+		} else if pl.Agent != nil && pl.Agent.Scope == models.ScopePrivate {
+			agg.hasAnyPriv = true
+			if pl.Agent.OwnerID != nil && *pl.Agent.OwnerID == userID {
+				agg.hasPrivOwner = true
+			}
+		}
+	}
+
+	// 记录被权威环境放置或订阅覆盖到的 .pb 服务名
+	coveredProtoSvcs := make(map[string]bool)
+	for _, d := range allDeps {
+		if d.Agent != nil && d.Agent.Scope == models.ScopeShared &&
+			d.ConsumerArchProcess != nil && d.ConsumerArchProcess.Lifecycle == models.ArchProcLifecycleConfirmed {
+			coveredProtoSvcs[d.ServiceName] = true
+			coveredProtoSvcs[archsnap.StripCSGPIDSuffix(d.ServiceName)] = true
+		}
+	}
+
+	radar := FiveStateRadarDTO{
+		AuthorityScopeOnly: true,
+	}
+	svcByProtoName := make(map[string]bool)
+	items := make([]UnifiedServiceCatalogDTO, 0, len(allSvcs))
+
+	for _, ms := range allSvcs {
+		agg := ensureAgg(ms.ID)
+		normName := archsnap.StripCSGPIDSuffix(ms.ServiceName)
+		if ms.ProtoServiceName != "" {
+			svcByProtoName[ms.ProtoServiceName] = true
+		}
+		svcByProtoName[ms.ServiceName] = true
+		svcByProtoName[normName] = true
+
+		hasConfirmedProto := strings.TrimSpace(ms.ProtoServiceName) != "" ||
+			activeProtoOpCount[ms.ServiceName] > 0 ||
+			activeProtoOpCount[normName] > 0
+
+		if agg.hasSharedNonRetired {
+			if ms.ProtoServiceName != "" {
+				coveredProtoSvcs[ms.ProtoServiceName] = true
+			}
+			coveredProtoSvcs[ms.ServiceName] = true
+			coveredProtoSvcs[normName] = true
+			if ms.Contract != nil && ms.Contract.ServiceName != "" {
+				coveredProtoSvcs[ms.Contract.ServiceName] = true
+			}
+		}
+
+		// 计算权威环境五态分类（仅统计 SHARED + CONFIRMED）
+		var states []string
+		if agg.hasSharedNonRetired && !hasConfirmedProto {
+			states = append(states, RadarStateShadowLive)
+			radar.ShadowLiveCount++
+			radar.ShadowLiveServices = append(radar.ShadowLiveServices, ms.ServiceName)
+		}
+		if agg.hasSharedNonRetired && hasConfirmedProto && !ms.IsClaimed() {
+			states = append(states, RadarStateUnclaimedOrphan)
+			radar.UnclaimedOrphanCount++
+			radar.UnclaimedOrphans = append(radar.UnclaimedOrphans, ms.ServiceName)
+		}
+		if ms.IsClaimed() && agg.hasSharedEver && !agg.hasSharedNonRetired {
+			states = append(states, RadarStateVanishedClaimed)
+			radar.VanishedClaimedCount++
+			radar.VanishedClaimed = append(radar.VanishedClaimed, ms.ServiceName)
+		}
+		if ms.IsClaimed() && ms.ModuleElementID != nil && snap != nil {
+			boundAPs := snap.BoundArchProcessIDs(*ms.ModuleElementID)
+			if len(boundAPs) > 0 {
+				drifted := false
+				for apID := range agg.sharedActiveArchIDs {
+					if !archsnap.ContainsUint64(boundAPs, apID) {
+						drifted = true
+						break
+					}
+				}
+				if drifted {
+					states = append(states, RadarStatePlacementDrift)
+					radar.PlacementDriftCount++
+					radar.PlacementDrifts = append(radar.PlacementDrifts, ms.ServiceName)
+				}
+			}
+		}
+
+		// V3 目录可见性过滤：未认领且无 SHARED 放置时，仅对 PRIVATE owner 与管理员可见
+		if filterVisibility && !ms.IsClaimed() && !agg.hasSharedEver {
+			if !isAdmin && !agg.hasPrivOwner {
+				continue
+			}
+		}
+
+		primaryState := RadarStateHealthy
+		if len(states) > 0 {
+			primaryState = states[0]
+		}
+		claimStatus := "UNCLAIMED"
+		if ms.IsClaimed() {
+			claimStatus = "CLAIMED"
+		}
+		protoStatus := "UNMATCHED"
+		opCount := 0
+		if strings.TrimSpace(ms.ProtoServiceName) != "" {
+			protoStatus = "CONFIRMED"
+			opCount = activeProtoOpCount[ms.ProtoServiceName]
+		} else if activeProtoOpCount[ms.ServiceName] > 0 {
+			protoStatus = "CONFIRMED"
+			opCount = activeProtoOpCount[ms.ServiceName]
+		} else if activeProtoOpCount[normName] > 0 {
+			protoStatus = "CONFIRMED"
+			opCount = activeProtoOpCount[normName]
+		} else if strings.TrimSpace(ms.ProtoSuggestedName) != "" {
+			protoStatus = "SUGGESTED"
+			opCount = activeProtoOpCount[ms.ProtoSuggestedName]
+		}
+
+		archIDs := make([]uint64, 0, len(agg.sharedActiveArchIDs))
+		for id := range agg.sharedActiveArchIDs {
+			archIDs = append(archIDs, id)
+		}
+		sort.Slice(archIDs, func(i, j int) bool { return archIDs[i] < archIDs[j] })
+
+		transports := make([]string, 0, len(agg.transports))
+		for tr := range agg.transports {
+			transports = append(transports, tr)
+		}
+		sort.Strings(transports)
+
+		parsedSvc := agentproto.ParseRuntimeServiceName(ms.ServiceName)
+		var conflictCandidates []string
+		if protoStatus != "CONFIRMED" {
+			m := matchIdx.Match(ms.ServiceName, nil)
+			if len(m.ConflictCandidates) > 1 {
+				conflictCandidates = m.ConflictCandidates
+			}
+		}
+
+		var modIDPtr *uint64
+		if ms.ModuleElementID != nil && *ms.ModuleElementID > 0 {
+			v := uint64(*ms.ModuleElementID)
+			modIDPtr = &v
+		}
+		dto := UnifiedServiceCatalogDTO{
+			ID:                      ms.ID,
+			ServiceName:             ms.ServiceName,
+			BaseServiceName:         parsedSvc.BaseServiceName,
+			InstanceName:            parsedSvc.InstanceName,
+			IsDefaultInstance:       parsedSvc.IsDefaultInstance,
+			Source:                  ms.Source,
+			ClaimStatus:             claimStatus,
+			ModuleID:                modIDPtr,
+			AutoClaimed:             ms.AutoClaimed,
+			ClaimLocked:             ms.ClaimLocked,
+			ContractID:              ms.ContractID,
+			ImplKey:                 ms.ImplKey,
+			ProtoServiceName:        ms.ProtoServiceName,
+			ProtoSuggestedName:      ms.ProtoSuggestedName,
+			ProtoMatchConfidence:    ms.ProtoMatchConfidence,
+			ProtoConflictCandidates: conflictCandidates,
+			ProtoStatus:             protoStatus,
+			OperationCount:          opCount,
+			SharedPlacementCount:    agg.sharedActiveCount,
+			ActiveArchProcessIDs:    archIDs,
+			Transports:              transports,
+			RecentRpcCount:          rpcCountMap[ms.ServiceName],
+			RadarState:              primaryState,
+			RadarStates:             states,
+		}
+		if ms.ModuleElementID != nil && snap != nil {
+			if summary := snap.ModuleSummary(*ms.ModuleElementID); summary != nil {
+				dto.ModuleCode = summary.Code
+				dto.ModuleName = summary.Name
+			}
+		}
+		items = append(items, dto)
+	}
+
+	// 计算 PHANTOM_PROTO（已激活 .pb 服务在权威 SHARED 环境既无非 RETIRED 放置也无非 RETIRED 订阅边）
+	phantomNames := make([]string, 0)
+	for protoSvc := range activeProtoOpCount {
+		if !coveredProtoSvcs[protoSvc] {
+			phantomNames = append(phantomNames, protoSvc)
+		}
+	}
+	sort.Strings(phantomNames)
+	for _, pn := range phantomNames {
+		radar.PhantomProtoCount++
+		radar.PhantomProtos = append(radar.PhantomProtos, pn)
+		if !svcByProtoName[pn] {
+			parsedPhantom := agentproto.ParseRuntimeServiceName(pn)
+			items = append(items, UnifiedServiceCatalogDTO{
+				ID:                   0,
+				ServiceName:          pn,
+				BaseServiceName:      parsedPhantom.BaseServiceName,
+				Source:               models.ServiceSourceManual,
+				ClaimStatus:          "PHANTOM_ONLY",
+				ProtoServiceName:     pn,
+				ProtoMatchConfidence: models.ProtoMatchConfExact,
+				ProtoStatus:          "CONFIRMED",
+				OperationCount:       activeProtoOpCount[pn],
+				RecentRpcCount:       rpcCountMap[pn],
+				RadarState:           RadarStatePhantomProto,
+				RadarStates:          []string{RadarStatePhantomProto},
+			})
+		} else {
+			for idx := range items {
+				if items[idx].ServiceName == pn || items[idx].ProtoServiceName == pn {
+					items[idx].RadarStates = append(items[idx].RadarStates, RadarStatePhantomProto)
+					if items[idx].RadarState == RadarStateHealthy {
+						items[idx].RadarState = RadarStatePhantomProto
+					}
+				}
+			}
+		}
+	}
+
+	radar.TotalCatalogServices = len(items)
+	for idx := range items {
+		it := &items[idx]
+		lookupName := strings.TrimSpace(it.ProtoServiceName)
+		if lookupName == "" {
+			lookupName = strings.TrimSpace(it.ProtoSuggestedName)
+		}
+		if lookupName == "" {
+			lookupName = strings.TrimSpace(it.ServiceName)
+		}
+		if info, ok := designOwnerByProtoSvc[lookupName]; ok {
+			it.DesignOwnerElementID = info.ModuleID
+			it.DesignOwnerModuleCode = info.ModuleCode
+			it.DesignOwnerModuleName = info.ModuleName
+			it.DesignOwnerSubsystemID = info.SubsystemID
+			it.DesignOwnerSubsystemName = info.SubsystemName
+			it.OwnerMatchStatus = info.Status
+			it.OwnerGapReason = info.GapReason
+		}
+	}
+	if covMap, covErr := AggregateCatalogGoldenCoverage(ctx, db, productID); covErr == nil {
+		for idx := range items {
+			it := &items[idx]
+			cov, ok := LookupCatalogServiceCoverage(covMap, it.ProtoServiceName, it.ServiceName)
+			if !ok {
+				continue
+			}
+			it.GoldenSuiteCount = cov.SuiteCount
+			it.GoldenItemCount = cov.ItemCount
+			if it.OperationCount > 0 && cov.CoveredMethods > 0 {
+				ratio := float64(cov.CoveredMethods) / float64(it.OperationCount)
+				if ratio > 1.0 {
+					ratio = 1.0
+				}
+				it.GoldenMethodCoverage = float64(int(ratio*10000+0.5)) / 10000
+			}
+			it.LatestRegressionStatus = cov.LatestRegressionStatus
+		}
+	}
+	return &catalogEvalSnapshot{
+		radar: &radar,
+		items: items,
+	}, nil
+}
+
+type CatalogGoldenCoverage struct {
+	SuiteCount             int
+	ItemCount              int
+	CoveredMethods         int
+	LatestRegressionStatus string
+}
+
+func LookupCatalogServiceCoverage(
+	covMap map[string]*CatalogGoldenCoverage,
+	protoServiceName string,
+	serviceName string,
+) (*CatalogGoldenCoverage, bool) {
+	if serviceName != "" {
+		if cov, ok := covMap[serviceName]; ok {
+			return cov, true
+		}
+	}
+	if protoServiceName != "" {
+		if cov, ok := covMap[protoServiceName]; ok {
+			return cov, true
+		}
+	}
+	return nil, false
+}
+
+// AggregateCatalogGoldenCoverage 使用 O(1) 常数次（2 条）零 bytea 聚合查询批量计算全目录黄金覆盖率与最近权威回归态。
+func AggregateCatalogGoldenCoverage(ctx context.Context, db *gorm.DB, productID uint) (map[string]*CatalogGoldenCoverage, error) {
+	result := make(map[string]*CatalogGoldenCoverage)
+	if db == nil {
+		return result, nil
+	}
+
+	type suiteAgg struct {
+		ServiceName    string
+		SuiteCount     int
+		ItemCount      int
+		CoveredMethods int
+	}
+	var suiteRows []suiteAgg
+	if err := db.WithContext(ctx).Raw(`
+		SELECT i.service_name AS service_name,
+		       COUNT(DISTINCT i.suite_id) AS suite_count,
+		       COUNT(*) AS item_count,
+		       COUNT(DISTINCT i.operation) AS covered_methods
+		FROM contract_golden_suite_items AS i
+		JOIN contract_golden_suites AS s ON s.id = i.suite_id
+		WHERE s.product_id = ? AND s.status = 'ACTIVE' AND i.item_status = 'ACTIVE' AND i.service_name <> ''
+		GROUP BY i.service_name
+	`, productID).Scan(&suiteRows).Error; err != nil {
+		return nil, err
+	}
+	for _, r := range suiteRows {
+		result[r.ServiceName] = &CatalogGoldenCoverage{
+			SuiteCount:     r.SuiteCount,
+			ItemCount:      r.ItemCount,
+			CoveredMethods: r.CoveredMethods,
+		}
+	}
+
+	type regAgg struct {
+		ServiceName  string
+		ResultStatus string
+	}
+	var regRows []regAgg
+	if err := db.WithContext(ctx).Raw(`
+		SELECT DISTINCT ON (ri.service_name)
+		       ri.service_name AS service_name,
+		       CASE
+		         WHEN BOOL_OR(ri.result_status <> 'PASS') THEN
+		           COALESCE(MAX(CASE WHEN ri.result_status <> 'PASS' THEN ri.result_status END), 'FAILED')
+		         ELSE 'PASS'
+		       END AS result_status
+		FROM contract_replay_items AS ri
+		JOIN contract_replay_tasks AS t ON t.id = ri.task_id
+		WHERE t.product_id = ?
+		  AND ri.service_name <> ''
+		  AND t.trigger_source IN ('GOLDEN_SUITE', 'CI_GATE')
+		  AND t.result_status <> ''
+		  AND t.lifecycle_state <> 'CANCELLED'
+		GROUP BY ri.service_name, t.id, t.created_at
+		ORDER BY ri.service_name, t.created_at DESC, t.id DESC
+	`, productID).Scan(&regRows).Error; err != nil {
+		return nil, err
+	}
+	for _, r := range regRows {
+		cov, ok := result[r.ServiceName]
+		if !ok {
+			cov = &CatalogGoldenCoverage{}
+			result[r.ServiceName] = cov
+		}
+		cov.LatestRegressionStatus = r.ResultStatus
+	}
+	return result, nil
+}
+
+// ComputeFiveStateRadarForProduct 按 product_id 隔离计算权威 SHARED 环境五态契约健康雷达（严格排除 PRIVATE 与 PROVISIONAL）
+func ComputeFiveStateRadarForProduct(ctx context.Context, db *gorm.DB, productID uint) (*FiveStateRadarDTO, error) {
+	if db == nil {
+		return &FiveStateRadarDTO{AuthorityScopeOnly: true}, nil
+	}
+	snap, err := evaluateCatalogAndRadar(ctx, db, productID, 0, true, false)
+	if err != nil {
+		return nil, err
+	}
+	return snap.radar, nil
+}
+
+// ListUnifiedCatalogServices 分页检索统一契约服务目录（含五态雷达摘要、V3 可见性隔离与过滤）
+func ListUnifiedCatalogServices(
+	ctx context.Context,
+	db *gorm.DB,
+	q CatalogServicesQuery,
+	userID uint,
+	isAdmin bool,
+) (*CatalogServicesResponseDTO, error) {
+	if db == nil {
+		return nil, errors.New("catalog: nil db")
+	}
+	snap, err := evaluateCatalogAndRadar(ctx, db, q.ProductID, userID, isAdmin, true)
+	if err != nil {
+		return nil, err
+	}
+
+	stateFilter := strings.ToUpper(strings.TrimSpace(q.State))
+	protoFilter := strings.ToUpper(strings.TrimSpace(q.ProtoStatus))
+	goldenFilter := strings.ToUpper(strings.TrimSpace(q.GoldenFilter))
+	kw := strings.ToLower(strings.TrimSpace(q.Search))
+
+	filtered := make([]UnifiedServiceCatalogDTO, 0, len(snap.items))
+	for _, it := range snap.items {
+		if stateFilter != "" && stateFilter != "ALL" {
+			matchedState := it.RadarState == stateFilter
+			if !matchedState {
+				for _, st := range it.RadarStates {
+					if st == stateFilter {
+						matchedState = true
+						break
+					}
+				}
+			}
+			if !matchedState {
+				continue
+			}
+		}
+		if protoFilter != "" && protoFilter != "ALL" && it.ProtoStatus != protoFilter {
+			continue
+		}
+		switch goldenFilter {
+		case "UNPROTECTED_CLAIMED":
+			if it.ClaimStatus != "CLAIMED" || it.GoldenItemCount > 0 {
+				continue
+			}
+		case "PROTECTED":
+			if it.GoldenItemCount == 0 {
+				continue
+			}
+		case "UNPROTECTED":
+			if it.GoldenItemCount > 0 {
+				continue
+			}
+		}
+		if q.ArchProcessID > 0 {
+			hasArch := false
+			for _, ap := range it.ActiveArchProcessIDs {
+				if ap == q.ArchProcessID {
+					hasArch = true
+					break
+				}
+			}
+			if !hasArch {
+				continue
+			}
+		}
+		if kw != "" {
+			hay := strings.ToLower(it.ServiceName + " " + it.ProtoServiceName + " " + it.ProtoSuggestedName + " " + it.ModuleName + " " + it.ModuleCode)
+			if !strings.Contains(hay, kw) {
+				continue
+			}
+		}
+		filtered = append(filtered, it)
+	}
+
+	page := q.Page
+	if page <= 0 {
+		page = 1
+	}
+	pageSize := q.PageSize
+	if pageSize <= 0 {
+		pageSize = 25
+	}
+	total := int64(len(filtered))
+	start := (page - 1) * pageSize
+	var paged []UnifiedServiceCatalogDTO
+	if start < len(filtered) {
+		end := start + pageSize
+		if end > len(filtered) {
+			end = len(filtered)
+		}
+		paged = filtered[start:end]
+	} else {
+		paged = []UnifiedServiceCatalogDTO{}
+	}
+
+	return &CatalogServicesResponseDTO{
+		Radar:    *snap.radar,
+		Items:    paged,
+		Total:    total,
+		Page:     page,
+		PageSize: pageSize,
+	}, nil
+}
+
+// ConfirmCatalogServiceProtoForProduct 按 product_id 校验并确认服务的规范 Proto 服务名映射
+func ConfirmCatalogServiceProtoForProduct(
+	ctx context.Context,
+	db *gorm.DB,
+	productID uint,
+	serviceID uint64,
+	protoServiceName string,
+	userID uint,
+	isAdmin bool,
+) (*models.ModuleService, string, error) {
+	if db == nil {
+		return nil, "", errors.New("catalog: nil db")
+	}
+	cleanProto, err := archsnap.ValidateProtoServiceName(protoServiceName)
+	if err != nil {
+		return nil, "", err
+	}
+	if cleanProto == "" {
+		return nil, "", archsnap.ErrInvalidProtoServiceNameFormat
+	}
+
+	var ms models.ModuleService
+	if err := db.WithContext(ctx).Where("product_id = ?", productID).First(&ms, serviceID).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, "", archsnap.ErrModuleServiceNotFound
+		}
+		return nil, "", err
+	}
+
+	auditLevel := "P2"
+	if ms.IsClaimed() {
+		auditLevel = "P1"
+		if !isAdmin && !archsnap.IsUserElementStakeholder(db.WithContext(ctx), *ms.ModuleElementID, userID, true) {
+			return nil, "", ErrCatalogForbidden
+		}
+	} else if !isAdmin {
+		// 未认领服务须满足 V3 可见性：有 SHARED 放置或当前用户是其 PRIVATE Agent 的 owner
+		var pls []models.ServicePlacement
+		if err := db.WithContext(ctx).Preload("Agent").Where("module_service_id = ?", ms.ID).Find(&pls).Error; err != nil {
+			return nil, "", err
+		}
+		if len(pls) > 0 {
+			visible := false
+			for _, pl := range pls {
+				if pl.Agent == nil {
+					continue
+				}
+				if pl.Agent.Scope == models.ScopeShared || (pl.Agent.OwnerID != nil && *pl.Agent.OwnerID == userID) {
+					visible = true
+					break
+				}
+			}
+			if !visible {
+				return nil, "", ErrCatalogForbidden
+			}
+		}
+	}
+
+	if err := db.WithContext(ctx).Model(&models.ModuleService{}).Where("id = ?", ms.ID).Updates(map[string]interface{}{
+		"proto_service_name":     cleanProto,
+		"proto_suggested_name":   "",
+		"proto_match_confidence": models.ProtoMatchConfManual,
+	}).Error; err != nil {
+		return nil, "", err
+	}
+
+	if err := db.WithContext(ctx).First(&ms, ms.ID).Error; err != nil {
+		return nil, "", err
+	}
+	if ms.ModuleElementID != nil {
+		if snap, sErr := archsnap.LoadProductArchSnapshot(db.WithContext(ctx), ms.ProductID); sErr == nil && snap != nil {
+			ms.Module = snap.ModuleSummary(*ms.ModuleElementID)
+		}
+	}
+	return &ms, auditLevel, nil
+}

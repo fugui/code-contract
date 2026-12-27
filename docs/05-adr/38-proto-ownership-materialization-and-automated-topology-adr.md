@@ -84,13 +84,13 @@ flowchart LR
 | 编号 | 模块 / 代码位置 | 现状问题 | 对自动化的阻塞影响 |
 | :---: | :--- | :--- | :--- |
 | **`G-01`** | [`models/git_repo.go`](../../models/git_repo.go#L450-L481) (`ProtoFile`)<br>[`models/proto_schema.go`](../../models/proto_schema.go#L68-L85) (`ProtoOperation`) | 模型未存储 `owner_element_id`、`owner_subsystem_element_id`、`owner_match_status` 等归属物化字段 | Proto 文件与编译出的 Service 从诞生起不知道自己属于哪个模块或子系统 |
-| **`G-02`** | [`internal/server/topology/binding_recommendation.go`](../../internal/server/topology/binding_recommendation.go#L492-L709)（通道 3 `PROTO_INFERRED`） | 每次请求现场全量扫表倒推，返回 DTO 后即丢弃；且存在 **3 处隐患**：① 查 `ProtoFile` 未过滤 `is_deleted = false AND is_external_copy = false`（可能拿副本路径乱匹配）；② `subDir == ""` 时赋 `prefixLen = 0`（在 Monorepo 部分模块缺 `repo_id` 时会错误吞噬全仓 Proto）；③ 同深度多模块平票时静默取 `bestMods[0]` | 重算开销大、结果不可复用、无法产出缺口审计，且在 Monorepo 缺数据时误匹配风险高 |
-| **`G-03`** | [`internal/server/topology/dep_synthesis.go`](../../internal/server/topology/dep_synthesis.go#L157) | 第 157 行硬性拦截 `if pd.Service == nil \|\| !pd.Service.IsClaimed() { continue }` | 服务台账只有 4 条已认领，导致运行期观测到的 `ProcessDependency` 几乎全被丢弃，无法自动合成逻辑依赖拓扑 |
-| **`G-04`** | [`catalog.go`](../../internal/server/topology/catalog.go#L88-L110) / [`overview.go`](../../internal/server/dashboard/overview.go#L406-L446)<br>[`extractor_service.go`](../../internal/server/protodoc/extractor_service.go#L88-L125) / [`breaking.go`](../../internal/server/decoder/breaking.go#L796-L801) | 统一服务目录、大盘健康分、活体文档子系统归属及 MR 破坏性变更影响面全部强依赖 `contract_module_services.module_element_id IS NOT NULL`；且未利用 `GitRepo.SubsystemElementID` 做展示层托底 | 270 个已供给服务在目录和文档中呈「未认领/无归属」，68 仓 2,196 个文件本可知晓所属子系统却全部显示“无归属” |
+| **`G-02`** | [`internal/server/topology/binding_recommendation.go`](../../internal/server/topology/governance/binding_recommendation.go#L492-L709)（通道 3 `PROTO_INFERRED`） | 每次请求现场全量扫表倒推，返回 DTO 后即丢弃；且存在 **3 处隐患**：① 查 `ProtoFile` 未过滤 `is_deleted = false AND is_external_copy = false`（可能拿副本路径乱匹配）；② `subDir == ""` 时赋 `prefixLen = 0`（在 Monorepo 部分模块缺 `repo_id` 时会错误吞噬全仓 Proto）；③ 同深度多模块平票时静默取 `bestMods[0]` | 重算开销大、结果不可复用、无法产出缺口审计，且在 Monorepo 缺数据时误匹配风险高 |
+| **`G-03`** | [`internal/server/topology/dep_synthesis.go`](../../internal/server/topology/governance/dep_synthesis.go#L157) | 第 157 行硬性拦截 `if pd.Service == nil \|\| !pd.Service.IsClaimed() { continue }` | 服务台账只有 4 条已认领，导致运行期观测到的 `ProcessDependency` 几乎全被丢弃，无法自动合成逻辑依赖拓扑 |
+| **`G-04`** | [`catalog.go`](../../internal/server/topology/catalog/catalog_radar.go#L88-L110) / [`overview.go`](../../internal/server/dashboard/overview.go#L406-L446)<br>[`extractor_service.go`](../../internal/server/protodoc/extractor_service.go#L88-L125) / [`breaking.go`](../../internal/server/decoder/breaking.go#L796-L801) | 统一服务目录、大盘健康分、活体文档子系统归属及 MR 破坏性变更影响面全部强依赖 `contract_module_services.module_element_id IS NOT NULL`；且未利用 `GitRepo.SubsystemElementID` 做展示层托底 | 270 个已供给服务在目录和文档中呈「未认领/无归属」，68 仓 2,196 个文件本可知晓所属子系统却全部显示“无归属” |
 | **`G-05`** | [`ADR-36`](./36-code-bench-logical-arch-ssot-product-isolation-and-nm-binding-adr.md) D5 策略约束 | 规定三通道推理「只推荐、不静默落库」，强制所有服务认领与进程绑定必须经人工在收件箱逐批确认 | 即使准确率高达 `99.66%` 仍要求海量手工点击，难以实现“零手工拓扑生成” |
 | **`G-06`** | 上游数据缺失与共享目录冲突 | 无专门的数据缺口聚合报表；`extpg/` 等共享基座目录缺少归属豁免策略 | 无法精准向 `code-bench` 开工单回流补齐 `repo_id`，共享目录文件会反复污染候选匹配 |
-| **`G-07`** | [`internal/server/topology/proto_match.go`](../../internal/server/topology/proto_match.go#L119-L150)（ADR-34 Tier 1c） | 多包同名短名冲突时仅能返回 `ConflictCandidates`，无从利用“进程所属仓/模块 ↔ `.proto` 供给仓/模块”交集消歧 | 在无 RPC 调用记录计算 `FINGERPRINT` 前无法拿到 `EXACT`，直接卡住 `Enroll` 自动认领 |
-| **`G-08`** | [`internal/server/gitclient/pool_reconciler.go`](../../internal/server/gitclient/pool_reconciler.go#L838-L869)（R3 仲裁） | 虽已在内部生成 `PoolConflictEntry`，但未在归属层对「显式豁免基座」与「未豁免跨仓重复供给副本」做区分与工单闭环 | 新增的未豁免跨仓拷贝或分叉 `.proto`（如 94 条双仓路径）可能静默穿过，既不归属也不告警 |
+| **`G-07`** | [`internal/server/topology/proto_match.go`](../../internal/server/topology/catalog/proto_match.go#L119-L150)（ADR-34 Tier 1c） | 多包同名短名冲突时仅能返回 `ConflictCandidates`，无从利用“进程所属仓/模块 ↔ `.proto` 供给仓/模块”交集消歧 | 在无 RPC 调用记录计算 `FINGERPRINT` 前无法拿到 `EXACT`，直接卡住 `Enroll` 自动认领 |
+| **`G-08`** | [`internal/server/gitclient/pool_reconciler.go`](../../internal/server/gitclient/pool/reconciler_inmem.go#L838-L869)（R3 仲裁） | 虽已在内部生成 `PoolConflictEntry`，但未在归属层对「显式豁免基座」与「未豁免跨仓重复供给副本」做区分与工单闭环 | 新增的未豁免跨仓拷贝或分叉 `.proto`（如 94 条双仓路径）可能静默穿过，既不归属也不告警 |
 
 ### 1.3 否决方案永久记录 (Rejected Alternatives)
 
@@ -112,13 +112,13 @@ flowchart LR
 | :---: | :--- | :--- | :--- |
 | **`D1`** | **设计期归属物化层（含子系统回退）** | 在 `contract_proto_files` 持久化 **8 列**（零新增物理表，维持 `48` 张自有表）：`owner_element_id`、`owner_subsystem_element_id`、`owner_match_status`（9 态 MECE）、`owner_gap_reason`、`owner_matched_subdir`、`owner_candidates_json`、`owner_manual_override`、`owner_resolved_at`。当模块未命中但 `GitRepo.SubsystemElementID != NULL` 时落 `MATCHED_SUBSYSTEM_FALLBACK` + `owner_subsystem_element_id`（`owner_element_id = NULL`） | Proto 与 `ProtoOperation` 从诞生起即携带模块或子系统归属；68 个无模块仓的 2,196 个文件在文档/目录/大盘立即呈现子系统归属，同时严格禁止子系统回退用于自动认领/进程绑定/依赖合成 |
 | **`D2`** | **权威筛选、豁免拆分与防吞噬护栏** | 仅对 `is_deleted = false` 且非 `BASE_LIB` 虚拟仓文件做模块归属；严格拆开「命中 `ownership_attribution.exempt_globs`（如 `**/extpg/**`）的 `EXEMPT_SHARED_BASE`」与「未豁免的 R3 降级跨仓副本 `EXTERNAL_COPY`」；空 `subdirectory` 仅在该仓唯一挂有 1 个模块时生效，绝不吞噬 Monorepo；平票必落 `AMBIGUOUS`；允许 `CONTRACT_LIB` 参与设计期归属 | 彻底消除外部副本、共享基座、Monorepo 根路径吞噬与盲选误归属，且避免未豁免跨仓重复供给静默穿过 |
-| **`D3`** | **三触发幂等重算引擎** | 抽离纯幂等函数 `ReconcileProtoFileOwnership`，由三处触发：① Proto Stage C+ / Stage ④ 发布末尾；② [`ArchElementSyncReconciler`](../../internal/server/topology/arch_reconciler.go#L38) 检测 `architecture_elements.(repo_id, subdirectory)` 或 `GitRepo.SubsystemElementID` 变更自动重算；③ 管理员接口手动触发 | 无论新合入 `.proto` 还是 `code-bench` 工单回流补齐 `repo_id`/`subdirectory`，归属全自动增量刷新；尊重 `owner_manual_override = true` 永不覆写 |
+| **`D3`** | **三触发幂等重算引擎** | 抽离纯幂等函数 `ReconcileProtoFileOwnership`，由三处触发：① Proto Stage C+ / Stage ④ 发布末尾；② [`ArchElementSyncReconciler`](../../internal/server/topology/governance/arch_reconciler.go#L38) 检测 `architecture_elements.(repo_id, subdirectory)` 或 `GitRepo.SubsystemElementID` 变更自动重算；③ 管理员接口手动触发 | 无论新合入 `.proto` 还是 `code-bench` 工单回流补齐 `repo_id`/`subdirectory`，归属全自动增量刷新；尊重 `owner_manual_override = true` 永不覆写 |
 | **`D4`** | **双层台账 + 高置信运行期自动认领（修订 `ADR-36` D5）** | **采纳双层台账方案**：`274` 个设计期服务由已物化 `ProtoOperation + ProtoFile` 直接呈现；`contract_module_services` 保真 `ADR-34` 线网真实名。CSG `Enroll` 经撮合命中 `EXACT` 且 `ProtoFile.owner_match_status == MATCHED_EXACT`、`ModuleKind == BUSINESS`、满足 `I4'` 时，**默认自动落定认领与宿主进程补绑**（可审计、支持人工纠偏锁定）；`MATCHED_SUBSYSTEM_FALLBACK` / `CONTRACT_LIB` / `AMBIGUOUS` 严禁自动认领 | 零破坏 `ADR-34` 与 `ADR-16`，消除 99% 手工服务认领点击，且绝不污染线网服务名 |
-| **`D5`** | **物理绑定与逻辑拓扑全自动生长** | 联合通道 1（`ARTIFACT_MATCH` 精确唯一）、通道 2（`SO_MAP_MATCH` 精确唯一）与通道 3（`PROTO_INFERRED` 精确唯一）自动收敛 `ModuleProcessBinding`；[`dep_synthesis.go`](../../internal/server/topology/dep_synthesis.go) 在开启 `auto_synthesize_single_module_dep` 时对单模块消费进程的高置信 `ProcessDependency` 自动合成 `ModuleDependency`（标注 `dep_source = AUTO_CSG_SYNTH`，支持人工改判 `IGNORED`/`VIOLATION` 锁定），多模块进程结合 Stage 2 RPC 调用链归因消歧 | 实现从「代码仓 + 现网发现 → 模块进程绑定 → 服务归属 → 逻辑依赖边 → 分层拓扑图」的全链路无人值守自动生长 |
+| **`D5`** | **物理绑定与逻辑拓扑全自动生长** | 联合通道 1（`ARTIFACT_MATCH` 精确唯一）、通道 2（`SO_MAP_MATCH` 精确唯一）与通道 3（`PROTO_INFERRED` 精确唯一）自动收敛 `ModuleProcessBinding`；[`dep_synthesis.go`](../../internal/server/topology/governance/dep_synthesis.go) 在开启 `auto_synthesize_single_module_dep` 时对单模块消费进程的高置信 `ProcessDependency` 自动合成 `ModuleDependency`（标注 `dep_source = AUTO_CSG_SYNTH`，支持人工改判 `IGNORED`/`VIOLATION` 锁定），多模块进程结合 Stage 2 RPC 调用链归因消歧 | 实现从「代码仓 + 现网发现 → 模块进程绑定 → 服务归属 → 逻辑依赖边 → 分层拓扑图」的全链路无人值守自动生长 |
 | **`D6`** | **调用拓扑与 Schema 引用分层解耦** | `contract_module_dependencies` 严格只表达运行期 RPC 调用依赖（CSG `SUB`、`RPC_OBSERVED` 或显式声明）；`ProtoFile.ImportsJSON` 跨模块引用单独透出为拓扑可选只读图层 `SCHEMA_IMPORT` | 保持调用拓扑与 `F-27` / 分层防倒挂合规审计语义绝对纯净 |
 | **`D7`** | **数据缺口可观测与 `code-bench` 回流飞轮** | 新增归属覆盖率看板与按「产品 → 子系统 → 仓库」聚合的缺口清单接口（按 `owner_gap_reason` 区分 `NO_REPO_MODULE` / `NO_SUBDIR` 与 `AMBIGUOUS`），支持一键导出工单附件给 `code-bench` 补数；结合附录 A 5 条基线 SQL 量化追踪收敛曲线 | 让 `code-bench` 补数与 68 仓收敛过程可度量、可派单、可回归对账 |
-| **`D8`** | **`ADR-34` Tier 1c 供给消歧信号 (`SupplyHint`)** | 扩展 [`proto_match.go`](../../internal/server/topology/proto_match.go) 的 `ProtoMatchIndex` 索引候选契约的 `(owner_element_id, platform_repo_id)`，新增 `MatchWithHint(serviceName, recOps, hint *ProtoMatchSupplyHint)`：多包同名短名冲突时，用进程高置信归属（确认绑定 > `SO_MAP` > 精确 `ARTIFACT`，禁模糊前缀）依次做**模块级交集 → 仓级交集**，唯一命中即升格为 `EXACT`（标记 `DisambiguationSource = "SUPPLY_HINT"`），`FINGERPRINT` 退居兜底 | 把通道 1/2 与通道 3 证据前移复用至 `ADR-34` 撮合层，打通多包短名冲突下的全自动 `EXACT` 认领 |
-| **`D9`** | **重复供给侦测工单与 `exempt_globs` 运营闭环** | 在 Stage C+ `RECONCILE` 阶段复用 R3 [`PoolConflictEntry`](../../internal/server/gitclient/pool_reconciler.go#L137-L148)，对 `distinct(git_repo_id) > 1` 且未命中 `exempt_globs`、未手工 `ProtoImportOwner(source='MANUAL')` 裁决的路径产出「重复供给」治理工单（附两侧仓、路径、`ContentIdentical` 与 `SymbolDiff`），提供双出口闭环：① 确认为基座 → 一键追加至 `exempt_globs`；② 确认为分叉/冗余拷贝 → 转入 [`ADR-35`](./35-proto-source-remediation-and-plan-apply-governance-adr.md) 整改计划 | 把 `exempt_globs` 从静态“人工先验清单”升级为“侦测驱动的运营闭环”，及时拦截类似 94 条双仓路径的新增跨仓复制 |
+| **`D8`** | **`ADR-34` Tier 1c 供给消歧信号 (`SupplyHint`)** | 扩展 [`proto_match.go`](../../internal/server/topology/catalog/proto_match.go) 的 `ProtoMatchIndex` 索引候选契约的 `(owner_element_id, platform_repo_id)`，新增 `MatchWithHint(serviceName, recOps, hint *ProtoMatchSupplyHint)`：多包同名短名冲突时，用进程高置信归属（确认绑定 > `SO_MAP` > 精确 `ARTIFACT`，禁模糊前缀）依次做**模块级交集 → 仓级交集**，唯一命中即升格为 `EXACT`（标记 `DisambiguationSource = "SUPPLY_HINT"`），`FINGERPRINT` 退居兜底 | 把通道 1/2 与通道 3 证据前移复用至 `ADR-34` 撮合层，打通多包短名冲突下的全自动 `EXACT` 认领 |
+| **`D9`** | **重复供给侦测工单与 `exempt_globs` 运营闭环** | 在 Stage C+ `RECONCILE` 阶段复用 R3 [`PoolConflictEntry`](../../internal/server/gitclient/pool/reconciler_inmem.go#L137-L148)，对 `distinct(git_repo_id) > 1` 且未命中 `exempt_globs`、未手工 `ProtoImportOwner(source='MANUAL')` 裁决的路径产出「重复供给」治理工单（附两侧仓、路径、`ContentIdentical` 与 `SymbolDiff`），提供双出口闭环：① 确认为基座 → 一键追加至 `exempt_globs`；② 确认为分叉/冗余拷贝 → 转入 [`ADR-35`](./35-proto-source-remediation-and-plan-apply-governance-adr.md) 整改计划 | 把 `exempt_globs` 从静态“人工先验清单”升级为“侦测驱动的运营闭环”，及时拦截类似 94 条双仓路径的新增跨仓复制 |
 
 ---
 
@@ -227,12 +227,12 @@ flowchart TD
 ### 4.3 `contract_module_services`、`contract_module_process_bindings` 与 `contract_module_dependencies` 自动化溯源字段
 
 1. **`contract_module_services`**：新增可选布尔标记 `auto_claimed BOOLEAN NOT NULL DEFAULT false` 与 `claim_locked BOOLEAN NOT NULL DEFAULT false`；用户修改归属或 `Unclaim` 后置 `claim_locked = true`，防止后续 `Enroll` 或对账再次自动认领。
-2. **`contract_module_process_bindings`**：复用既有 `binding_source` 与 `confidence`；仅 `HIGH` 置信自动写入；用户删绑自动写入 `product.<id>.ignored_binding_recs`（[`binding_recommendation.go`](../../internal/server/topology/binding_recommendation.go#L105-L127)），自动绑定前必校验过滤。
+2. **`contract_module_process_bindings`**：复用既有 `binding_source` 与 `confidence`；仅 `HIGH` 置信自动写入；用户删绑自动写入 `product.<id>.ignored_binding_recs`（[`binding_recommendation.go`](../../internal/server/topology/governance/binding_recommendation.go#L105-L127)），自动绑定前必校验过滤。
 3. **`contract_module_dependencies`**：新增来源列 `dep_source VARCHAR(24) NOT NULL DEFAULT 'MANUAL'`（`MANUAL | AUTO_CSG_SYNTH | AUTO_RPC_ATTR`）；自动合成严格跳过 `contract_dependency_decisions` 中已有 `IGNORED` 或 `VIOLATION` 的元组。
 
 ### 4.4 `proto-governance/v1` 新增自动化与豁免配置节
 
-在 [`internal/server/gitclient/governance_config.go`](../../internal/server/gitclient/governance_config.go) 的 `GovernanceConfigDoc.Global` 下新增配置节 `ownership_attribution`：
+在 [`internal/server/gitclient/governance_config.go`](../../internal/server/gitclient/normalize/governance_config.go) 的 `GovernanceConfigDoc.Global` 下新增配置节 `ownership_attribution`：
 
 ```json
 {
@@ -282,7 +282,7 @@ flowchart TD
 
 ### 5.2 `ADR-34` Tier 1c 供给消歧算法 (`MatchWithHint`)
 
-在 [`internal/server/topology/proto_match.go`](../../internal/server/topology/proto_match.go) 扩展 `ProtoMatchIndex`：
+在 [`internal/server/topology/proto_match.go`](../../internal/server/topology/catalog/proto_match.go) 扩展 `ProtoMatchIndex`：
 
 ```go
 type ProtoMatchSupplyHint struct {
@@ -298,7 +298,7 @@ type ProtoMatchSupplyHint struct {
 
 ### 5.3 重复供给侦测与双出口运营闭环算法
 
-在 Stage C+ `RECONCILE` 末尾复用 `report.Conflicts`（[`PoolConflictEntry`](../../internal/server/gitclient/pool_reconciler.go#L137-L148)）：
+在 Stage C+ `RECONCILE` 末尾复用 `report.Conflicts`（[`PoolConflictEntry`](../../internal/server/gitclient/pool/reconciler_inmem.go#L137-L148)）：
 1. 过滤掉已命中 `ownership_attribution.exempt_globs` 或已有 `ProtoImportOwner(source='MANUAL')` 裁决的 `logical_path`；
 2. 对剩余条目按候选的 `git_repo_id` 去重计数，凡 **`distinct(git_repo_id) > 1`**（即发生跨仓重复供给），生成「重复供给侦测项」：
    - **分叉重复供给**（`ContentIdentical == false`，高优）：透出两侧仓库、文件相对路径及 `SymbolDiff` 差异，默认推荐**「转入 `ADR-35` 源码整改」**；
@@ -321,15 +321,15 @@ type ProtoMatchSupplyHint struct {
 
 | 模块 / 文件 | 现有行为 | 改造后自动化行为 |
 | :--- | :--- | :--- |
-| [`internal/server/gitclient/pool_reconciler.go`](../../internal/server/gitclient/pool_reconciler.go)<br>[`internal/server/gitclient/version_publish.go`](../../internal/server/gitclient/version_publish.go) | Stage C+ / Stage ④ 结束后不计算模块归属，重复冲突未转工单 | 末尾自动触发 `ReconcileProtoFileOwnership`，并产出未豁免跨仓重复供给侦测结果 |
-| [`internal/server/topology/arch_reconciler.go`](../../internal/server/topology/arch_reconciler.go) | 巡检 `architecture_elements` 仅校验删/改型/跨产品 | 对比 `(repo_id, subdirectory)` 与 `GitRepo.SubsystemElementID` 变更，自动增量触发 `ReconcileProtoFileOwnership` |
-| [`internal/server/topology/proto_match.go`](../../internal/server/topology/proto_match.go) | `Match` 仅靠静态名字与可选 `recOps` 指纹 | 新增 `MatchWithHint`，在 Tier 1c 冲突时结合 `SupplyHint` 分层交集消歧升格 `EXACT` |
-| [`internal/server/topology/binding_recommendation.go`](../../internal/server/topology/binding_recommendation.go) | 通道 3 现场联查 4 张表重算 `(repo_id, subdir)` 匹配 | 删除现场重算代码，直读 `ProtoFile.owner_element_id`（严禁消费 `MATCHED_SUBSYSTEM_FALLBACK`）；支持高置信唯一自动落定 `ModuleProcessBinding` |
+| [`internal/server/gitclient/pool_reconciler.go`](../../internal/server/gitclient/pool/reconciler_inmem.go)<br>[`internal/server/gitclient/version_publish.go`](../../internal/server/gitclient/version_publish.go) | Stage C+ / Stage ④ 结束后不计算模块归属，重复冲突未转工单 | 末尾自动触发 `ReconcileProtoFileOwnership`，并产出未豁免跨仓重复供给侦测结果 |
+| [`internal/server/topology/arch_reconciler.go`](../../internal/server/topology/governance/arch_reconciler.go) | 巡检 `architecture_elements` 仅校验删/改型/跨产品 | 对比 `(repo_id, subdirectory)` 与 `GitRepo.SubsystemElementID` 变更，自动增量触发 `ReconcileProtoFileOwnership` |
+| [`internal/server/topology/proto_match.go`](../../internal/server/topology/catalog/proto_match.go) | `Match` 仅靠静态名字与可选 `recOps` 指纹 | 新增 `MatchWithHint`，在 Tier 1c 冲突时结合 `SupplyHint` 分层交集消歧升格 `EXACT` |
+| [`internal/server/topology/binding_recommendation.go`](../../internal/server/topology/governance/binding_recommendation.go) | 通道 3 现场联查 4 张表重算 `(repo_id, subdir)` 匹配 | 删除现场重算代码，直读 `ProtoFile.owner_element_id`（严禁消费 `MATCHED_SUBSYSTEM_FALLBACK`）；支持高置信唯一自动落定 `ModuleProcessBinding` |
 | [`internal/server/discovery/enroll.go`](../../internal/server/discovery/enroll.go) | 纳管创建未认领 `ModuleService` 并做 `.pb` 撮合 | 构造进程 `SupplyHint` 调 `MatchWithHint`；命中 `EXACT` 且 `ProtoFile` 为 `MATCHED_EXACT + BUSINESS` 时同步自动认领并补全 `ModuleProcessBinding` |
-| [`internal/server/topology/catalog.go`](../../internal/server/topology/catalog.go) | 仅查已认领 `ModuleService` | 融合「设计期归属（模块优先，回退 `owner_subsystem_element_id`）」与「运行期实例」；274 服务立即完整呈现 |
+| [`internal/server/topology/catalog.go`](../../internal/server/topology/catalog/catalog_radar.go) | 仅查已认领 `ModuleService` | 融合「设计期归属（模块优先，回退 `owner_subsystem_element_id`）」与「运行期实例」；274 服务立即完整呈现 |
 | [`internal/server/protodoc/extractor_service.go`](../../internal/server/protodoc/extractor_service.go) | `resolveSubsystemMap` 仅查已认领 `ModuleService` | 运行期已认领 → `ProtoFile.owner_element_id` → `ProtoFile.owner_subsystem_element_id` 三级只读回退，彻底消除文档“无归属” |
 | [`internal/server/decoder/breaking.go`](../../internal/server/decoder/breaking.go) | `FindAffectedDependentsForProduct` 仅查运行期服务表 | 对未上线/未认领变更 `.proto`，直接定位 `owner_element_id` / `owner_subsystem_element_id` 及对应负责人 |
-| [`internal/server/topology/dep_synthesis.go`](../../internal/server/topology/dep_synthesis.go) | 跳过未认领服务；建议全部等手工审批 | 自动认领解锁下游合成；单模块高置信边支持配置化自动落库 `ModuleDependency(dep_source='AUTO_CSG_SYNTH')` |
+| [`internal/server/topology/dep_synthesis.go`](../../internal/server/topology/governance/dep_synthesis.go) | 跳过未认领服务；建议全部等手工审批 | 自动认领解锁下游合成；单模块高置信边支持配置化自动落库 `ModuleDependency(dep_source='AUTO_CSG_SYNTH')` |
 | [`internal/server/dashboard/overview.go`](../../internal/server/dashboard/overview.go) | 仅按运行期认领计算资产健康分 | 区分「设计期模块归属率」「子系统兜底覆盖率」与「运行期实例上线率」 |
 | [`internal/server/remediation/`](../../internal/server/remediation/) | 仅承接语法/命名/路径规范化整改 | 新增“重复供给冗余/分叉拷贝”条目转入 `RemediationPlan` 的快捷入口 |
 
@@ -367,7 +367,7 @@ type ProtoMatchSupplyHint struct {
 
 | 编号 | TODO 项 | 当前状态与现状约束 | 未来演进方向（触发条件） |
 | :---: | :--- | :--- | :--- |
-| **`TODO-1`** | **跨 Agent（多机 / 跨 LDC）依赖解析** | **⏸️ 当前不实施（Future TODO）**<br>[`enroll.go`](../../internal/server/discovery/enroll.go#L682-L738) 与 [`reconciler.go`](../../internal/server/discovery/reconciler.go#L369-L408) 目前仅在单 `agent_id + csg_endpoint` 范围内解析 `ProcessDependency` 的提供方；当同产品进程跨多台宿主机部署时，跨机调用会落为 `REMOTE_LDC` / `OFFLINE` 且 `service_id = NULL`、`provider_arch_process_id = NULL`，导致物理图连向虚拟外部节点、逻辑图在 [`dep_synthesis.go`](../../internal/server/topology/dep_synthesis.go#L81) 被跳过（注：单机 / 单 Agent 环境不受影响） | 当业务广泛采用跨宿主机多 Agent 联合部署时，在 `enroll.go` 与 `reconciler.go` 增加**同 `product_id` 跨 Agent 回退解析**：本地 `agent_id` 未命中时，按 `sub.ProviderEndpoint` 或 `service_name` 检索同产品其他 `SHARED` Agent 活跃 `ServicePlacement`（及 `ModuleService`），唯一命中后回填 `service_id` 与 `provider_arch_process_id` |
+| **`TODO-1`** | **跨 Agent（多机 / 跨 LDC）依赖解析** | **⏸️ 当前不实施（Future TODO）**<br>[`enroll.go`](../../internal/server/discovery/enroll.go#L682-L738) 与 [`reconciler.go`](../../internal/server/discovery/reconciler.go#L369-L408) 目前仅在单 `agent_id + csg_endpoint` 范围内解析 `ProcessDependency` 的提供方；当同产品进程跨多台宿主机部署时，跨机调用会落为 `REMOTE_LDC` / `OFFLINE` 且 `service_id = NULL`、`provider_arch_process_id = NULL`，导致物理图连向虚拟外部节点、逻辑图在 [`dep_synthesis.go`](../../internal/server/topology/governance/dep_synthesis.go#L81) 被跳过（注：单机 / 单 Agent 环境不受影响） | 当业务广泛采用跨宿主机多 Agent 联合部署时，在 `enroll.go` 与 `reconciler.go` 增加**同 `product_id` 跨 Agent 回退解析**：本地 `agent_id` 未命中时，按 `sub.ProviderEndpoint` 或 `service_name` 检索同产品其他 `SHARED` Agent 活跃 `ServicePlacement`（及 `ModuleService`），唯一命中后回填 `service_id` 与 `provider_arch_process_id` |
 | **`TODO-2`** | **源码侧消费者静态扫描（解决“1 进程 N 模块”静态调用归因）** | **⏸️ 当前不实施（Out of Scope）**<br>CSG 订阅仅到进程粒度；对承载多个业务模块的聚合进程，静态扫描 C++ `#include "*Service.pb.h"` / 客户端 Stub 调用工作量较大、非当前重点，当前继续依赖运行期 Stage 2 RPC 调用链归因与收件箱人工消歧 | 仅当多模块聚合进程占比高且运行期 `FatherSpanID` 覆盖不足时，再评估沿 `(repo_id, subdirectory)` 扩展轻量级消费者静态扫描 |
 
 ---

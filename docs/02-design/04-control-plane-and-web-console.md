@@ -1681,7 +1681,7 @@ export interface DiscoveryProcessGroupDTO {
 | **L2 服务认领 / 取消认领 (`claim` / `unclaim`) 与已认领服务 `.pb` 建议确认** | `401` | **模块/子系统负责人 (`Module.owner` / `Subsystem.owner`) 允许操作本人负责模块**；非负责人返 `403` | **允许** |
 | **L2 逻辑蓝图结构 CRUD、多宿主 `MULTI_IMPL` 拆分与依赖建议裁决 (`decide`)** | `401` | `403` | **允许** |
 | **活体接口参考文档中心 / 只读 Git 源码与 Diff / MR 门禁列表 / 依赖图查看与文档/图片导出** (`F-18`, `F-28`, `F-29`, `F-32`) | `401` | **允许**（只读浏览、导出 Markdown 与 SVG/PNG） | **允许** |
-| **Git 仓库配置、手动全量同步、规则矩阵与词库配置、MR 正式重跑和人工豁免** | `401` | `403` | **允许**（[正式重跑](../../internal/server/gitclient/mr_runner.go)可能回写 Git 评论与提交状态，人工豁免须说明原因） |
+| **Git 仓库配置、手动全量同步、规则矩阵与词库配置、MR 正式重跑和人工豁免** | `401` | `403` | **允许**（[正式重跑](../../internal/server/gitclient/mrgate/mr_runner.go)可能回写 Git 评论与提交状态，人工豁免须说明原因） |
 | **手动静态扫描 (`POST /api/check-reports/scan`)** 与 **个人持久化通知收件箱** (`/api/notifications*`) | `401` | **允许**（通知严格按 `recipient_user_id == currentUser.ID` 防横向越权隔离） | **允许** |
 | **Git 平台 Webhook 回调** (`POST /api/webhooks/git-mr/:repoId`) | 经 Webhook Secret (`X-Gitlab-Token` / `X-Hub-Signature-256` / `X-Gitea-Signature`) 常量时间验签放行（无有效签名为 `401/403`） | — | — |
 | **CI/CD 质量门禁** (`POST /api/gates/evaluate`) | `X-Contract-CI-Token` 常量时间验证放行（无效返回 `401`） | `403` | **允许** |

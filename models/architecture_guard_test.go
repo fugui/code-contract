@@ -271,6 +271,29 @@ func TestArchitectureGuard_TablePrefixAndModelContracts(t *testing.T) {
 		}
 	})
 
+	t.Run("NoInternalServerImports", func(t *testing.T) {
+		files, err := filepath.Glob("*.go")
+		if err != nil {
+			t.Fatalf("glob *.go failed: %v", err)
+		}
+		fset := token.NewFileSet()
+		for _, path := range files {
+			if strings.HasSuffix(path, "_test.go") {
+				continue
+			}
+			file, err := parser.ParseFile(fset, path, nil, parser.ImportsOnly)
+			if err != nil {
+				t.Fatalf("parse imports %s failed: %v", path, err)
+			}
+			for _, imp := range file.Imports {
+				importPath := strings.Trim(imp.Path.Value, `"`)
+				if strings.HasPrefix(importPath, "code-contract/internal/server") {
+					t.Fatalf("%s: models package must not reverse-import %s", path, importPath)
+				}
+			}
+		}
+	})
+
 	t.Run("RpcRecord_DualModePersistenceFields", func(t *testing.T) {
 		typ := reflect.TypeOf(RpcRecord{})
 		requiredCols := map[string]string{

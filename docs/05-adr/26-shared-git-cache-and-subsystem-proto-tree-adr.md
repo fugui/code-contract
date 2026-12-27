@@ -171,7 +171,7 @@ flowchart TD
 3. **后置语法校验（入池门禁）**：清理产物须通过 `protocompile` **仅解析、不链接**的语法检查。失败的文件标记 `QUARANTINED`（原因 `PARSE_FAILED`，附诊断），**不进入 Tier-2 源码池**，且不影响同仓其他文件与其他仓库；链接期错误（如缺失 import）归入 Stage D 的 Bundle 级编译诊断。
 4. **增量键**：`(raw_blob_sha, normalizer_version)` 均未变化则跳过清理。规则或辅助 `.json` 映射配置升级后（带动 `normalizer_version` 变化），可**直接基于 `raw/` 树或 Git 对象全量重跑清理，无需重新 `git fetch`**。
 5. **行号映射**：规则须优先保持行号不变；无法保持时必须输出 `line_map`，供前端源码跳转、编译诊断与 F-26 报告回溯到原始行。
-6. **MR 门禁一致性**：[`virtual_tree.go`](../../internal/server/gitclient/virtual_tree.go) 合成「目标分支基线 + MR 变更补丁」时，补丁文件须经**同一白名单与同一版本 Normalizer**；清理失败在门禁结果中单独呈现为 `NORMALIZE_FAILED`，与编译失败区分。
+6. **MR 门禁一致性**：[`virtual_tree.go`](../../internal/server/gitclient/mrgate/virtual_tree.go) 合成「目标分支基线 + MR 变更补丁」时，补丁文件须经**同一白名单与同一版本 Normalizer**；清理失败在门禁结果中单独呈现为 `NORMALIZE_FAILED`，与编译失败区分。
 
 #### 2.4.3 Stage C — 解析（Analyze）
 

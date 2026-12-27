@@ -4,9 +4,6 @@ import (
 	"errors"
 
 	"code-contract/internal/server/decoder"
-	"code-contract/models"
-
-	"gorm.io/gorm"
 )
 
 var (
@@ -86,34 +83,4 @@ type PublishRunDetails struct {
 	PendingUpstreamItems []PublishBundleResultItem `json:"pending_upstream_items,omitempty"`
 	BundleResults        []PublishBundleResultItem `json:"bundle_results"`
 	LayerBatches         [][]uint64                `json:"layer_batches,omitempty"`
-}
-
-// upsertCurrentProtoFileVersion 在单版本终态（uk_contract_current_file）下原地更新或新建文件的当前版本记录。
-func upsertCurrentProtoFileVersion(tx *gorm.DB, cur *models.ProtoFile, next models.ProtoFileVersion) (models.ProtoFileVersion, int, error) {
-	var existing models.ProtoFileVersion
-	err := tx.Where("proto_file_id = ?", cur.ID).Take(&existing).Error
-	if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
-		return existing, 0, err
-	}
-	nextVer := cur.LatestVersionNum + 1
-	if existing.ID > 0 {
-		if existing.Version >= nextVer {
-			nextVer = existing.Version + 1
-		}
-		next.ID = existing.ID
-		next.CreatedAt = existing.CreatedAt
-	}
-	next.ProtoFileID = cur.ID
-	next.Version = nextVer
-	if err := tx.Save(&next).Error; err != nil {
-		return next, 0, err
-	}
-	return next, nextVer, nil
-}
-
-func nonNilStringsSlice(in []string) []string {
-	if in == nil {
-		return []string{}
-	}
-	return in
 }

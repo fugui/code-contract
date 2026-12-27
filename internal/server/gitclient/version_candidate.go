@@ -186,14 +186,14 @@ func (x *versionRun) normalize(ctx context.Context, item *VersionInput, res *Col
 	}
 	doc := &x.manifest.doc
 	norm := NewRuleBasedNormalizer(doc)
-	rules := norm.resolveRepoRules(repo)
+	stripPrefixes, pathRewrites, stripPGSegment := norm.ResolveRepoPathMappingParams(repo)
 	mapped := map[string]string{}
 	collidingPaths := map[string]string{}
 	var out NormalizeOutput
 	if len(paths) > 0 {
 		var collisions []IntraRepoPathCollision
 		var err error
-		mapped, collisions, err = MapAndValidateIntraRepoPathsWithPG(paths, rules.stripPrefixes, rules.pathRewrites, rules.stripPGSegment)
+		mapped, collisions, err = MapAndValidateIntraRepoPathsWithPG(paths, stripPrefixes, pathRewrites, stripPGSegment)
 		if err != nil {
 			return err
 		}
@@ -209,7 +209,7 @@ func (x *versionRun) normalize(ctx context.Context, item *VersionInput, res *Col
 	}
 	var imports []string
 	grouped := map[uint64][]AnalyzedInputFile{}
-	explicit := len(rules.stripPrefixes) > 0 || len(rules.pathRewrites) > 0
+	explicit := len(stripPrefixes) > 0 || len(pathRewrites) > 0
 	for _, f := range res.Files {
 		p := f.RepoFilePath
 		var b models.GitProtoBundle
@@ -227,13 +227,13 @@ func (x *versionRun) normalize(ctx context.Context, item *VersionInput, res *Col
 				cleanRel = mapped[p]
 			}
 			if cleanRel == "" {
-				cleanRel = NormalizeLogicalPath(p, rules.stripPGSegment)
+				cleanRel = NormalizeLogicalPath(p, stripPGSegment)
 			}
 			logicalPath := p
 			if explicit && cleanRel != "" {
 				logicalPath = cleanRel
 			}
-			logicalPath = NormalizeLogicalPath(logicalPath, rules.stripPGSegment)
+			logicalPath = NormalizeLogicalPath(logicalPath, stripPGSegment)
 			item.inputs = append(item.inputs, PoolFileInput{
 				GitRepoID:          repo.ID,
 				RepoName:           repo.Name,
@@ -350,7 +350,7 @@ func (x *versionRun) normalize(ctx context.Context, item *VersionInput, res *Col
 			if path := mapping[f.LogicalPath]; path != "" {
 				f.LogicalPath = path
 			}
-			f.LogicalPath = NormalizeLogicalPath(f.LogicalPath, rules.stripPGSegment)
+			f.LogicalPath = NormalizeLogicalPath(f.LogicalPath, stripPGSegment)
 		}
 	}
 	return nil

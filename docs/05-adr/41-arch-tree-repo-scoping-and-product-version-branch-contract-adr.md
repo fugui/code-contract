@@ -32,9 +32,9 @@
 | 编号 | 现有实现 | 对决策的影响 |
 | --- | --- | --- |
 | G-01 | [同步任务](../../internal/server/gitclient/platform_sync_job.go)先全局对齐，随后按产品选仓。`GetSyncSummaryForProduct` 的活跃仓数和服务组仍查全平台。[采集页](../../frontend/src/pages/ProtoPipelineWorkbenchPage/StageCollectPane.tsx)写着“全平台”，[工作台](../../frontend/src/pages/ProtoPipelineWorkbenchPage/ProtoPipelineWorkbenchPage.tsx)用 `subsystem_id IS NULL` 提醒未归属。 | 已挂树的仓也可能被误报。需要同时调整统计、筛选、提醒和实际选仓。 |
-| G-02 | `AlignPlatformRepositories` 与[整改前的归属同步](../../handlers/remediation_handler.go)都按 `repositories.subsystem_id` 重写产品。[平台绑定入口](../../../code-bench/handlers/repo_sync.go)支持功能组和模块，[文件归属](../../internal/server/topology/proto_ownership.go)则按模块及路径匹配。 | 同仓可挂多个节点或产品。单一子系统字段无法表达该关系，遗漏任一写入口都可能改错产品。 |
+| G-02 | `AlignPlatformRepositories` 与[整改前的归属同步](../../handlers/remediation_handler.go)都按 `repositories.subsystem_id` 重写产品。[平台绑定入口](../../../code-bench/handlers/repo_sync.go)支持功能组和模块，[文件归属](../../internal/server/topology/governance/proto_ownership.go)则按模块及路径匹配。 | 同仓可挂多个节点或产品。单一子系统字段无法表达该关系，遗漏任一写入口都可能改错产品。 |
 | G-03 | [仓库迁移](../../models/git_repo.go)会重建全局唯一的 `uk_contract_git_repo_platform`，还限制同产品仓名唯一。`ProtoImportOwner` 以产品和逻辑路径唯一。 | 仅改平台仓 ID 索引，同名仓仍无法跨版本并存，同路径导入裁决也会相互覆盖。 |
-| G-04 | [流水线锁](../../internal/server/gitclient/pipeline_lock.go)、[聚合目录](../../config/config.go)、[生效索引](../../models/db.go)与[解码池](../../internal/server/decoder/registry.go)只区分产品。[系统基座](../../internal/server/gitclient/base_harvester.go)按保留仓 ID 全局查找。 | 切换分支会覆盖同产品基线，共享基座的可变产物也可能串入另一版本。 |
+| G-04 | [流水线锁](../../internal/server/gitclient/gitrepo/pipeline_lock.go)、[聚合目录](../../config/config.go)、[生效索引](../../models/db.go)与[解码池](../../internal/server/decoder/registry.go)只区分产品。[系统基座](../../internal/server/gitclient/pool/base_harvester.go)按保留仓 ID 全局查找。 | 切换分支会覆盖同产品基线，共享基座的可变产物也可能串入另一版本。 |
 | G-05 | [采集器](../../internal/server/gitclient/collector.go)在 `CACHE_ONLY` 下依次读本地 `refs/remotes/origin/*` 和 `refs/contract/heads/*`。[gitsync](../../../code-common/backend/gitsync/objects.go) 的本地解析和远端拉取都可能隐式从 `master` 改选 `main`，`FetchBranchToRef` 仅拉分支。 | 本地缺引用无法证明远端缺分支。直接复用现有逻辑会绕过显式回退顺序，也无法精确固定 Tag。 |
 
 ## 2. 核心架构决策

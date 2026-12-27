@@ -1024,8 +1024,8 @@ func ComputeIdentityFingerprint(cmdline, exeName string) (fp string, entryToken 
    - **Stage 2 归因**：录制快照 `ModuleIDs` 从绑定表填充；主被调逻辑模块消歧联合 `DstArchProcessID`、`ModuleDependency` 与绑定表交集收口。
 3. **Discovery v2 默认转正与双通道智能推荐引擎**：
    - `discovery.v2_enabled` 默认置为 `true`，下线 v1 `import-blueprint`，`ArchProcess.GroupID` 改为可空 (`*uint64`)。
-   - [BuildBindingRecommendations](../../internal/server/topology/binding_recommendation.go) 依据可执行产物（通道 1，`ARTIFACT_MATCH`）和已物化的 Proto 归属（通道 3，`PROTO_INFERRED`）生成进程绑定与服务认领建议。查询只读，支持 `only_mine` 过滤、批量确认和忽略。
-   - **通道 2 已停用**　进程加载客户端 SDK 或公共依赖库也会出现相同的 `.so`，因此 `SO_MAP_MATCH` 不再用于推荐或[供给线索推导](../../internal/server/topology/auto_claim.go)。历史绑定来源仍可读取。
+   - [BuildBindingRecommendations](../../internal/server/topology/governance/binding_recommendation.go) 依据可执行产物（通道 1，`ARTIFACT_MATCH`）和已物化的 Proto 归属（通道 3，`PROTO_INFERRED`）生成进程绑定与服务认领建议。查询只读，支持 `only_mine` 过滤、批量确认和忽略。
+   - **通道 2 已停用**　进程加载客户端 SDK 或公共依赖库也会出现相同的 `.so`，因此 `SO_MAP_MATCH` 不再用于推荐或[供给线索推导](../../internal/server/topology/governance/auto_claim.go)。历史绑定来源仍可读取。
 
 ---
 

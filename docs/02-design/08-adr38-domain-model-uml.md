@@ -769,12 +769,12 @@ sequenceDiagram
 
 | 不变量 / 护栏 | 约束内容 | 防呆落点 |
 | :--- | :--- | :--- |
-| **`O-1` 副本绝缘** | Stage C+ 裁决 `is_external_copy = true` 且未命中 `exempt_globs` 的文件落 `EXTERNAL_COPY`，**永不参与**模块供给归属 | [`proto_ownership.go`](../../internal/server/topology/proto_ownership.go) |
-| **`O-2` `CONTRACT_LIB` 隔离** | 允许 `ProtoFile.owner_element_id` 指向 `CONTRACT_LIB` 表达设计期归属，但运行期自动认领与进程绑定遇到 `CONTRACT_LIB` 时必须分流至 `ServiceContract` | [`auto_claim.go`](../../internal/server/topology/auto_claim.go) |
+| **`O-1` 副本绝缘** | Stage C+ 裁决 `is_external_copy = true` 且未命中 `exempt_globs` 的文件落 `EXTERNAL_COPY`，**永不参与**模块供给归属 | [`proto_ownership.go`](../../internal/server/topology/governance/proto_ownership.go) |
+| **`O-2` `CONTRACT_LIB` 隔离** | 允许 `ProtoFile.owner_element_id` 指向 `CONTRACT_LIB` 表达设计期归属，但运行期自动认领与进程绑定遇到 `CONTRACT_LIB` 时必须分流至 `ServiceContract` | [`auto_claim.go`](../../internal/server/topology/governance/auto_claim.go) |
 | **`O-3` 物理一致性 `I4'`** | 自动认领服务严格同步校验并补齐宿主进程的 `ModuleProcessBinding`；若与高置信信号冲突则退回收件箱 | `enroll.go` / `auto_claim.go` |
 | **`O-4` 人工优先于自动** | **4 道防覆盖锁**：① `ProtoFile.owner_manual_override = true`；② `ModuleService.claim_locked = true`；③ `ignored_binding_recs` 列表；④ `DependencyDecision` (`IGNORED`/`VIOLATION`) | 全链路自动算子 |
-| **`O-5` 子系统回退红线** | `MATCHED_SUBSYSTEM_FALLBACK` 时 `owner_element_id` 必为 `NULL`，**严禁**被 `Enroll` 自动认领、自动进程绑定、`Tier 1c` 模块交集及 `dep_synthesis` 引用 | [`proto_ownership.go`](../../internal/server/topology/proto_ownership.go)、[`schema_imports.go`](../../internal/server/topology/schema_imports.go) |
-| **`O-6` `SupplyHint` 严禁模糊** | `MatchWithHint` 仅允许使用确认绑定与唯一模块的精确 `ARTIFACT_MATCH`（严禁 4 字符模糊匹配），且交集必须 `len == 1` 才升格 `EXACT` | [`proto_match.go`](../../internal/server/topology/proto_match.go)、[`auto_claim.go`](../../internal/server/topology/auto_claim.go) |
+| **`O-5` 子系统回退红线** | `MATCHED_SUBSYSTEM_FALLBACK` 时 `owner_element_id` 必为 `NULL`，**严禁**被 `Enroll` 自动认领、自动进程绑定、`Tier 1c` 模块交集及 `dep_synthesis` 引用 | [`proto_ownership.go`](../../internal/server/topology/governance/proto_ownership.go)、[`schema_imports.go`](../../internal/server/topology/graph/schema_imports.go) |
+| **`O-6` `SupplyHint` 严禁模糊** | `MatchWithHint` 仅允许使用确认绑定与唯一模块的精确 `ARTIFACT_MATCH`（严禁 4 字符模糊匹配），且交集必须 `len == 1` 才升格 `EXACT` | [`proto_match.go`](../../internal/server/topology/catalog/proto_match.go)、[`auto_claim.go`](../../internal/server/topology/governance/auto_claim.go) |
 
 ---
 

@@ -64,16 +64,16 @@
 
 | 编号 | 模块 / 链路 | 代码位置 | 现状缺陷 | 对 `<服务名>-<实例名>` 的直接影响 |
 | :---: | :--- | :--- | :--- | :--- |
-| **G-01** | **契约撮合引擎** | [`internal/server/topology/catalog.go`](../../internal/server/topology/catalog.go#L1552-L1628) | `CorrelateCatalogServices` 的 Tier 1 未拆解 `-`；Tier 2 `matchHeuristicProtoService` 先取 `tokens[last]`（实例名）再取 `tokens[0]`，且无 package 短名唯一命中仅能写建议、无法自动确认 | `PaymentService-WeChat`、`AccountService-LocalAccountService` 无法自动确认 `.pb`；`AccountService-LocalAccountService` **Tier 1/2 全部 MISS** |
+| **G-01** | **契约撮合引擎** | [`internal/server/topology/catalog.go`](../../internal/server/topology/catalog/catalog_radar.go#L1552-L1628) | `CorrelateCatalogServices` 的 Tier 1 未拆解 `-`；Tier 2 `matchHeuristicProtoService` 先取 `tokens[last]`（实例名）再取 `tokens[0]`，且无 package 短名唯一命中仅能写建议、无法自动确认 | `PaymentService-WeChat`、`AccountService-LocalAccountService` 无法自动确认 `.pb`；`AccountService-LocalAccountService` **Tier 1/2 全部 MISS** |
 | **G-02** | **现网发现实时匹配** | [`internal/server/discovery/live_cache.go`](../../internal/server/discovery/live_cache.go#L893-L898) | 未入库服务仅拿完整运行期名直查 `protoOpsByName` | `/discovery` 工作台中所有 `<服务名>-<实例名>` 未纳管服务均显示「未匹配 .pb」 |
 | **G-03** | **动态解码器** | [`internal/server/decoder/registry.go`](../../internal/server/decoder/registry.go#L1725-L1767) | `LookupOperation` 仅查 `Operations` 与数据库加载的 `ServiceAliases`，无结构化前缀回退与短名索引 | 在「发现即直录（零建模直录）」路径下，未经过人工撮合落库的 `PaymentService-WeChat` 等报文全部退化为 `NO_SCHEMA_RAW_HEX` |
-| **G-04** | **架构收件箱与多实现拆分** | [`internal/server/topology/inbox.go`](../../internal/server/topology/inbox.go#L199-L226)<br>[`internal/server/topology/claim.go`](../../internal/server/topology/claim.go#L290-L515) | `MULTI_HOST` 仅认「同一 `service_name` 落在多个 `ArchProcess`」；`SplitMultiImpl` 仅拆单条同名服务 | `PaymentService-WeChat` 与 `PaymentService-Alipay` 是两条不同 `ModuleService` 行，收件箱视为两个互不相关的孤儿，**无法识别为同契约多实例族并一步共建 `ServiceContract`** |
-| **G-05** | **目标模块解析器** | [`internal/server/topology/contract_resolver.go`](../../internal/server/topology/contract_resolver.go#L93-L200) | 将所有服务的 `ProtoServiceName` 写入 `aliasedImplMap` / `exclusiveMap`（先到先得）；Tier 2 仅按完整名查 `contracts` | 多实例共享同一 `ProtoServiceName` 时会相互覆盖别名表；现网新上线未登记短名实例（如 `PaymentService-UnionPay`）也无法识别归属契约 `IMPL_UNRESOLVED` |
-| **G-06** | **重放合规审计 (F-27)** | [`internal/server/topology/consistency.go`](../../internal/server/topology/consistency.go#L757-L768) | 当 `dep.Contract != nil` 时，只把 `dep.Contract.ServiceName` 加入 `allowedServices`，**未展开契约下各实现的运行期 `ServiceName`** | 声明了 `DISPATCH` 依赖 `PaymentService` 的订单服务，重放调用 `PaymentService-WeChat` 时会被 F-27 **误报越权 `VIOLATION`** |
+| **G-04** | **架构收件箱与多实现拆分** | [`internal/server/topology/inbox.go`](../../internal/server/topology/governance/inbox.go#L199-L226)<br>[`internal/server/topology/claim.go`](../../internal/server/topology/governance/claim.go#L290-L515) | `MULTI_HOST` 仅认「同一 `service_name` 落在多个 `ArchProcess`」；`SplitMultiImpl` 仅拆单条同名服务 | `PaymentService-WeChat` 与 `PaymentService-Alipay` 是两条不同 `ModuleService` 行，收件箱视为两个互不相关的孤儿，**无法识别为同契约多实例族并一步共建 `ServiceContract`** |
+| **G-05** | **目标模块解析器** | [`internal/server/topology/contract_resolver.go`](../../internal/server/topology/graph/contract_resolver.go#L93-L200) | 将所有服务的 `ProtoServiceName` 写入 `aliasedImplMap` / `exclusiveMap`（先到先得）；Tier 2 仅按完整名查 `contracts` | 多实例共享同一 `ProtoServiceName` 时会相互覆盖别名表；现网新上线未登记短名实例（如 `PaymentService-UnionPay`）也无法识别归属契约 `IMPL_UNRESOLVED` |
+| **G-06** | **重放合规审计 (F-27)** | [`internal/server/topology/consistency.go`](../../internal/server/topology/graph/consistency.go#L757-L768) | 当 `dep.Contract != nil` 时，只把 `dep.Contract.ServiceName` 加入 `allowedServices`，**未展开契约下各实现的运行期 `ServiceName`** | 声明了 `DISPATCH` 依赖 `PaymentService` 的订单服务，重放调用 `PaymentService-WeChat` 时会被 F-27 **误报越权 `VIOLATION`** |
 | **G-07** | **重放 CSG 下游编排** | [`internal/server/diff/csg_exec.go`](../../internal/server/diff/csg_exec.go#L110-L120) | `PUB_STUB` / `MOCK_SERVER` 提取静态下游服务列表时，`dep.Contract != nil` 仅加入 `Contract.ServiceName` | 遗漏向 CSG 注册/沙箱注入各实现真实运行期服务名（`PaymentService-Alipay` / `PaymentService-WeChat`） |
-| **G-08** | **MR 破坏性变更影响面** | [`internal/server/decoder/breaking.go`](../../internal/server/decoder/breaking.go#L866-L879) | `FindAffectedDependents` 仅执行 `WHERE service_name IN ?`，漏查 `proto_service_name`（对比 [`mr_runner.go`](../../internal/server/gitclient/mr_runner.go#L1379) 已查 `proto_service_name`） | 独占服务按 `AccountService-AccountService` 登记后，修改 `account.proto` 破坏性字段将**漏报服务提供方与直接消费方模块** |
+| **G-08** | **MR 破坏性变更影响面** | [`internal/server/decoder/breaking.go`](../../internal/server/decoder/breaking.go#L866-L879) | `FindAffectedDependents` 仅执行 `WHERE service_name IN ?`，漏查 `proto_service_name`（对比 [`mr_runner.go`](../../internal/server/gitclient/mrgate/mr_runner.go#L1379) 已查 `proto_service_name`） | 独占服务按 `AccountService-AccountService` 登记后，修改 `account.proto` 破坏性字段将**漏报服务提供方与直接消费方模块** |
 | **G-09** | **活体参考文档与血缘** | [`internal/server/protodoc/extractor_service.go`](../../internal/server/protodoc/extractor_service.go#L87-L110)<br>[`extractor_service.go`](../../internal/server/protodoc/extractor_service.go#L1265-L1275) | `resolveSubsystemMap` 与 `ResolveServiceLineage` 均仅关联 `ms.service_name`，未关联 `ms.proto_service_name` | 单实例服务按 `<服务名>-<实例名>` 认领后，活体文档树丢失子系统归属、血缘卡片显示「未认领」且看不到现网实例清单 |
-| **G-10** | **可认领目录、覆盖率与前端公式** | [`catalog.go`](../../internal/server/topology/catalog.go#L84-L89)<br>[`catalog.go`](../../internal/server/topology/catalog.go#L1270-L1285)<br>[`ModuleContractDetailPane.tsx`](../../frontend/src/pages/ArchitectureWorkbenchPage/ModuleContractDetailPane.tsx#L329-L338) | `ListClaimableProtoServices` 未汇总 `ProtoServiceName` 映射服务；`lookupCatalogServiceCoverage` 先查 `ProtoServiceName` 后查 `ServiceName`；前端默认公式为 `${implKey}_${Service}` | 可认领目录状态失真；多实例下单个实例的黄金覆盖率可能串扰给同契约其他实例；前端继续引导用户生成下划线前缀名 |
+| **G-10** | **可认领目录、覆盖率与前端公式** | [`catalog.go`](../../internal/server/topology/catalog/catalog_radar.go#L84-L89)<br>[`catalog.go`](../../internal/server/topology/catalog/catalog_radar.go#L1270-L1285)<br>[`ModuleContractDetailPane.tsx`](../../frontend/src/pages/ArchitectureWorkbenchPage/ModuleContractDetailPane.tsx#L329-L338) | `ListClaimableProtoServices` 未汇总 `ProtoServiceName` 映射服务；`lookupCatalogServiceCoverage` 先查 `ProtoServiceName` 后查 `ServiceName`；前端默认公式为 `${implKey}_${Service}` | 可认领目录状态失真；多实例下单个实例的黄金覆盖率可能串扰给同契约其他实例；前端继续引导用户生成下划线前缀名 |
 | **G-11** | **`Enroll` 纳管同步撮合空窗** | [`internal/server/discovery/enroll.go`](../../internal/server/discovery/enroll.go#L502-L520) | `Enroll` 仅比对 `contractByName[cleanSvc]`，对无 package 短名（如 `PaymentService-WeChat`）未在纳管时同步触发 `.pb` 撮合 | 纳管完成瞬间跳转目录/收件箱仍短暂显示「未匹配 .pb」，需额外等待或手动触发全量撮合 |
 | **G-12** | **噪音规则裸名未命中实例后缀** | [`pkg/agentproto/noise_filter.go`](../../pkg/agentproto/noise_filter.go#L131-L162) | `NoiseMatcher.Match` 仅做整串大小写通配与 `-<instIdx>-<pid>` 剥离，当用户配置裸规则 `LogService` 时无法命中 `LogService-Local` | 现网配置噪音服务短名规则后仍漏过带 `-<实例名>` 的噪音调用 |
 | **G-13** | **治理大盘契约认领率与健康分** | [`internal/server/dashboard/overview.go`](../../internal/server/dashboard/overview.go#L382-L425) | `activeServicesMap` 键为 `.pb` 全限定名，而 `claimedServicesMap` 仅写入 `ms.ServiceName`，漏写 `ms.ProtoServiceName` 与 `ServiceContract.ServiceName` | 切换短名后，大盘 `ClaimedRatio` 跌至 **`0%`**、`AssetSubScore` 归 **`0/30`**，全部已认领服务误报进 `TopOrphanServices` |
@@ -147,7 +147,7 @@ type ParsedServiceName struct {
 ### 4.3 存储约束与线网长度预算
 
 - **不新增 DB 列**：`contract_module_services` 不增加冗余 `instance_name` 列；所有 API DTO（`UnifiedServiceCatalogDTO`、`DiscoveryLiveServiceDTO`、`InboxServiceItemDTO`、`ServiceImplementationDTO`）按需调用 `ParseRuntimeServiceName(ms.ServiceName)` 动态填充 `base_service_name`、`instance_name`、`is_default_instance`，确保 `service_name` 变更后零同步成本。
-- **64B 线网硬约束**：CROS RPC 会话头 `ascServiceName[64]` 与 CSG `acServiceName[64]` 最大有效长度为 **63 字符 + `\0`**。保持 [`static_topology.go`](../../internal/server/topology/static_topology.go#L57-L58) 与 [`service_contract.go`](../../internal/server/topology/service_contract.go#L35) 的校验规则：
+- **64B 线网硬约束**：CROS RPC 会话头 `ascServiceName[64]` 与 CSG `acServiceName[64]` 最大有效长度为 **63 字符 + `\0`**。保持 [`static_topology.go`](../../internal/server/topology/graph/static_topology.go#L57-L58) 与 [`service_contract.go`](../../internal/server/topology/governance/service_contract.go#L35) 的校验规则：
   - `ModuleService.ServiceName`：`^[A-Za-z0-9._-]{1,63}$`；
   - `ProtoServiceName`：`^[A-Za-z0-9._]{1,128}$`（`.pb` 契约名明确禁止 `-`）；
   - 现网主形态采用无 package 短名（如 `PaymentService-WeChat` 仅 21B、`AccountService-LocalAccountService` 仅 34B），从根源上避开 63B 截断；对历史超过 63B 被 DOPRA 截断为 31B+31B 的极长服务名，由 §5 Tier 2 前缀截断规则兜底。
@@ -158,7 +158,7 @@ type ParsedServiceName struct {
 
 ### 5.1 统一四级撮合算法（`CorrelateCatalogServices`、`Enroll` 与 `/discovery` 共用）
 
-合并并升级 [`catalog.go`](../../internal/server/topology/catalog.go#L1478-L1651)、[`live_cache.go`](../../internal/server/discovery/live_cache.go#L893-L898) 与 [`enroll.go`](../../internal/server/discovery/enroll.go#L502-L520) 的匹配逻辑，抽离统一的纯匹配函数：
+合并并升级 [`catalog.go`](../../internal/server/topology/catalog/catalog_radar.go#L1478-L1651)、[`live_cache.go`](../../internal/server/discovery/live_cache.go#L893-L898) 与 [`enroll.go`](../../internal/server/discovery/enroll.go#L502-L520) 的匹配逻辑，抽离统一的纯匹配函数：
 
 | 级别 | 名称 | 匹配判定条件 | 置信度 & 写入策略 | 典型命中示例 |
 | :---: | :--- | :--- | :--- | :--- |
@@ -206,7 +206,7 @@ type ParsedServiceName struct {
 
 ### 6.2 架构收件箱多实例聚合成组与原子归并接口
 
-1. **收件箱 `GET /api/arch/inbox` 增量聚合（[`inbox.go`](../../internal/server/topology/inbox.go)）**：
+1. **收件箱 `GET /api/arch/inbox` 增量聚合（[`inbox.go`](../../internal/server/topology/governance/inbox.go)）**：
    - 在保留现有按 `ArchProcess` 分组的 `process_groups` 基础上，响应结构体新增 `contract_instance_groups: ContractInstanceGroupDTO[]` 与计数 `summary.multi_instance_count`；
    - **分组触发条件**（严格限权威 `SHARED + CONFIRMED` 环境 `ACTIVE` 放置）：
      - 同一已确认 `proto_service_name` 下存在 `>= 2` 个活跃的 `ModuleService` 实例，且其中至少 `1` 个尚未归入 `ServiceContract(service_name = proto_service_name)`；
@@ -237,18 +237,18 @@ type ParsedServiceName struct {
      5. 提交后刷新 `decoder.Registry`，并异步投递 `REATTRIBUTE` 归因回补任务（覆盖全部实例 `service_name`）。
    - **结构化错误码矩阵**：`403 CLAIM_FORBIDDEN`、`409 DUPLICATE_IMPL_KEY`、`409 MODULE_ALREADY_IMPLEMENTS_CONTRACT`、`422 CLAIM_PLACEMENT_MISMATCH`、`422 INVALID_INPUT`。
 
-3. **依赖反向合成增强（[`dep_synthesis.go`](../../internal/server/topology/dep_synthesis.go)）**：
+3. **依赖反向合成增强（[`dep_synthesis.go`](../../internal/server/topology/governance/dep_synthesis.go)）**：
    - 当某消费进程订阅了已归属某 `ServiceContract` 的运行期实例（如 `PaymentService-WeChat`），反向依赖建议附加 `contract_id`、`contract_service_name`；
    - `DecideDependencySuggestion` 支持 `decision_scope = "DISPATCH"`（批准为契约分发依赖，自动合并去重并抑制同一契约下其他实例的重复建议）或 `"INSTANCE"`（批准为具体实现依赖）。
 
 ### 6.3 §2 全链路代码缺陷逐项修复规约
 
-1. **修复 `ContractResolver` 别名覆盖与短名未知实例归属（[`contract_resolver.go`](../../internal/server/topology/contract_resolver.go#L93-L200)）**：
+1. **修复 `ContractResolver` 别名覆盖与短名未知实例归属（[`contract_resolver.go`](../../internal/server/topology/graph/contract_resolver.go#L93-L200)）**：
    - `LoadContractResolver` 严禁将多实现服务的 `ProtoServiceName` 写入 `aliasedImplMap`；
    - `exclusiveMap` 仅在某 `ProtoServiceName` 全库唯一对应 **1 条**独占 `ModuleService` 时才注册回退键；
    - `ContractResolver` 新增 `contractsByShortName map[string][]MultiImplContractInfo`（按 `.pb` 契约短名索引）；
    - `ResolveDestinationFull` 在 Tier 2 未直接命中 `r.contracts[normKey]` 时，对 `parsed := ParseRuntimeServiceName(normKey)` 先查 `r.contracts[parsed.BaseServiceName]`；若 `!parsed.IsFullProtoFormat` 则查 `r.contractsByShortName[parsed.BaseServiceName]`（仅当唯一命中 1 个契约时匹配），命中后标定 `dstContractID` 并按策略回退 `(nil, &contractID)`（归入 `IMPL_UNRESOLVED`），避免隐式降级为完全未知服务。
-2. **修复 F-27 合规审计误报（[`consistency.go`](../../internal/server/topology/consistency.go#L757-L768)）**：
+2. **修复 F-27 合规审计误报（[`consistency.go`](../../internal/server/topology/graph/consistency.go#L757-L768)）**：
    - 遍历 `deps` 时，当 `dep.Contract != nil` 且 `dep.ContractID != nil`，批量加载该 `ContractID` 下所有实现 `ModuleService` 的运行期 `ServiceName` 纳入 `allowedServices`。
 3. **修复重放 CSG 下游展开遗漏（[`csg_exec.go`](../../internal/server/diff/csg_exec.go#L110-L120)）**：
    - 对 `dep.Contract != nil` 的 `DISPATCH` 依赖，除 `dep.Contract.ServiceName` 外，一并展开该契约下全部实现的运行期 `ServiceName`（含 `PaymentService-Alipay` / `PaymentService-WeChat`）。
@@ -257,10 +257,10 @@ type ParsedServiceName struct {
 5. **修复活体接口文档子系统归属与血缘（[`extractor_service.go`](../../internal/server/protodoc/extractor_service.go#L87-L135), [`#L1230-L1320`](../../internal/server/protodoc/extractor_service.go#L1230-L1320)）**：
    - `resolveSubsystemMap` 增加按 `ms.proto_service_name` 关联子系统的 SQL 兜底分支（优先级：`ms.service_name` > `ms.proto_service_name` > `sc.service_name`）；
    - `ResolveServiceLineage` 将查询条件由 `service_name = ?` 扩展为 `service_name = ? OR proto_service_name = ?`（在非 `hasContract` 场景下若命中多条运行期实例，全部输出至 `Implementations` 并标明各自 `InstanceName` 与 `ServiceName`）。
-6. **修复可认领目录与黄金用例覆盖口径（[`catalog.go`](../../internal/server/topology/catalog.go#L84-L162), [`#L1270-L1285`](../../internal/server/topology/catalog.go#L1270-L1285)）**：
+6. **修复可认领目录与黄金用例覆盖口径（[`catalog.go`](../../internal/server/topology/catalog/catalog_radar.go#L84-L162), [`#L1270-L1285`](../../internal/server/topology/catalog/catalog_radar.go#L1270-L1285)）**：
    - `ListClaimableProtoServices` 按 `ms.ServiceName` 与 `ms.ProtoServiceName` 双键关联，准确反映多个实例或单一实例对 `.pb` 契约的认领状态；
    - `lookupCatalogServiceCoverage` 调整优先级为**先精确查实例 `serviceName`，仅在无记录时回退查 `protoServiceName`**，防止单个实例的黄金覆盖率错误透传至同契约其他实例。
-7. **修复 `NoiseMatcher` 裸名匹配与拓扑实例表达（[`noise_filter.go`](../../pkg/agentproto/noise_filter.go#L131-L162), [`graph_topology.go`](../../internal/server/topology/graph_topology.go#L488-L495)）**：
+7. **修复 `NoiseMatcher` 裸名匹配与拓扑实例表达（[`noise_filter.go`](../../pkg/agentproto/noise_filter.go#L131-L162), [`graph_topology.go`](../../internal/server/topology/graph/graph_topology.go#L488-L495)）**：
    - `NoiseMatcher.Match` 新增精确基名匹配分支：当规则不含 `-` 且不含 `*` 时，若 `parsed := ParseRuntimeServiceName(svc)` 含 `-<实例名>` 且 `strings.EqualFold(parsed.BaseServiceName, entry.svcPattern)`，直接判定命中，使裸规则 `LogService` 精确拦截 `LogService-Local` 且不误伤 `MyLogService-Local`；
    - 拓扑图实现标签与边明细同步透出 `InstanceName` 徽章，清晰区分 `PaymentService-Alipay` 与 `PaymentService-WeChat`。
 8. **修复治理大盘资产健康分与孤儿统计（[`overview.go`](../../internal/server/dashboard/overview.go#L382-L425)）**：
@@ -278,8 +278,8 @@ type ParsedServiceName struct {
 经逐文件核查全仓非测试 Go 与前端代码，以下链路均原生基于线网运行期 `ServiceName` 闭环工作，无需额外改写结构：
 - **Agent 与数据面协议栈**：[`pkg/crosrpc`](../../pkg/crosrpc/)、[`pkg/csgdlink`](../../pkg/csgdlink/)、[`pkg/csgmock`](../../pkg/csgmock/)、[`pkg/rpcmon`](../../pkg/rpcmon/)、[`pkg/replay`](../../pkg/replay/)、[`internal/agent/csg`](../../internal/agent/csg/)、[`internal/server/recorder`](../../internal/server/recorder/)；
 - **物理对账与快照 Diff**：[`internal/server/discovery/reconciler.go`](../../internal/server/discovery/reconciler.go)、[`snapshot_diff.go`](../../internal/server/discovery/snapshot_diff.go)、[`sim_planner.go`](../../internal/server/discovery/sim_planner.go)；
-- **归因 `dependMap` 与拓扑一致性**：[`attribution.go`](../../internal/server/topology/attribution.go#L124-L153)（已展开契约实现的运行期名）、[`consistency.go`](../../internal/server/topology/consistency.go#L134-L155)（`VerifySessionTopology` 已展开 `contractImplsMap`）；
-- **MR 现网影响面查询**：[`mr_runner.go`](../../internal/server/gitclient/mr_runner.go#L1379)（`QueryAuthoritativeLiveImpact` 已同时匹配 `proto_service_name = ? OR service_name = ? OR contract_id IN ?`）。
+- **归因 `dependMap` 与拓扑一致性**：[`attribution.go`](../../internal/server/topology/graph/attribution.go#L124-L153)（已展开契约实现的运行期名）、[`consistency.go`](../../internal/server/topology/graph/consistency.go#L134-L155)（`VerifySessionTopology` 已展开 `contractImplsMap`）；
+- **MR 现网影响面查询**：[`mr_runner.go`](../../internal/server/gitclient/mrgate/mr_runner.go#L1379)（`QueryAuthoritativeLiveImpact` 已同时匹配 `proto_service_name = ? OR service_name = ? OR contract_id IN ?`）。
 
 ---
 

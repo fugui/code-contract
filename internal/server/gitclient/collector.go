@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"path"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -69,46 +68,6 @@ type CollectResult struct {
 	OutsideWhitelistCount int                 `json:"outside_whitelist_count"`
 	SkippedSymlinks       []string            `json:"skipped_symlinks,omitempty"`
 	SkippedSubmodules     []string            `json:"skipped_submodules,omitempty"`
-}
-
-// ResolveEffectiveRepoLocalPath 解析仓库在宿主机共享缓存中的物理路径及实际采集策略（r4：统一走共享缓存）。
-func ResolveEffectiveRepoLocalPath(repo *models.GitRepo, codesDir string, sharedWriteEnabled bool) (localPath string, strategy string, err error) {
-	return ResolveEffectiveRepoLocalPathWithPolicy(repo, codesDir, "", sharedWriteEnabled)
-}
-
-// ResolveEffectiveRepoLocalPathWithPolicy 结合批处理缓存策略与共享写开关解析宿主机共享路径及采集策略。
-func ResolveEffectiveRepoLocalPathWithPolicy(repo *models.GitRepo, codesDir, cachePolicy string, sharedWriteEnabled bool) (localPath string, strategy string, err error) {
-	if repo == nil {
-		return "", "", errors.New("GitRepo 不能为空")
-	}
-	if strings.TrimSpace(codesDir) == "" {
-		codesDir = config.AppConfig.Storage.GetCodesDir()
-	}
-
-	localPath, err = gitsync.ResolveRepoLocalPath(codesDir, repo.RepoURL)
-	if err != nil {
-		return "", "", err
-	}
-
-	policy := strings.ToUpper(strings.TrimSpace(cachePolicy))
-	switch policy {
-	case models.SyncCachePolicyCacheOnly:
-		return localPath, models.GitSyncStrategyLocalCacheOnly, nil
-	case models.SyncCachePolicyFetchMissing:
-		if sharedWriteEnabled {
-			return localPath, models.GitSyncStrategyFetchAndRead, nil
-		}
-		return localPath, models.GitSyncStrategyLocalCacheOnly, nil
-	}
-
-	strategy = strings.ToUpper(strings.TrimSpace(repo.SyncStrategy))
-	if strategy == "" {
-		strategy = models.GitSyncStrategyLocalCacheOnly
-	}
-	if !sharedWriteEnabled {
-		strategy = models.GitSyncStrategyLocalCacheOnly
-	}
-	return localPath, strategy, nil
 }
 
 // CollectRepoStageA 执行 Stage A 字节级白名单采集（两层锁、私有 ref、仅增量读取变更 blob）。
@@ -494,64 +453,6 @@ func areAllGlobsDefaultPGShape(globs []string) bool {
 // ExtractStrictPGDir 识别路径所属的严格全小写 pg 目录（支持根目录 "pg"、一级 "<dir>/pg" 及任意深层 "<prefix>/pg"）。
 func ExtractStrictPGDir(repoRelPath string) (string, bool) {
 	return decoder.ExtractStrictPGDir(repoRelPath)
-}
-
-func matchCollectGlobsStrict(globs []string, relPath string) bool {
-	if len(globs) == 0 {
-		return false
-	}
-	return matchAnyDoublestar(globs, relPath)
-}
-
-func matchAnyDoublestar(globs []string, relPath string) bool {
-	for _, g := range globs {
-		trimmed := strings.TrimSpace(g)
-		if trimmed == "" {
-			continue
-		}
-		if matchDoublestar(trimmed, relPath) {
-			return true
-		}
-	}
-	return false
-}
-
-// matchDoublestar 实现严格区分大小写的标准 POSIX doublestar (**) 路径匹配。
-func matchDoublestar(pattern, relPath string) bool {
-	patSegs := strings.Split(strings.Trim(pattern, "/"), "/")
-	pathSegs := strings.Split(strings.Trim(relPath, "/"), "/")
-	return matchSegs(patSegs, pathSegs)
-}
-
-func matchSegs(patSegs, pathSegs []string) bool {
-	for len(patSegs) > 0 {
-		p := patSegs[0]
-		if p == "**" {
-			// 折叠连续 **
-			for len(patSegs) > 1 && patSegs[1] == "**" {
-				patSegs = patSegs[1:]
-			}
-			if len(patSegs) == 1 {
-				return true
-			}
-			for i := 0; i <= len(pathSegs); i++ {
-				if matchSegs(patSegs[1:], pathSegs[i:]) {
-					return true
-				}
-			}
-			return false
-		}
-		if len(pathSegs) == 0 {
-			return false
-		}
-		ok, err := path.Match(p, pathSegs[0])
-		if err != nil || !ok {
-			return false
-		}
-		patSegs = patSegs[1:]
-		pathSegs = pathSegs[1:]
-	}
-	return len(pathSegs) == 0
 }
 
 func isGitLFSPointer(content []byte) bool {
