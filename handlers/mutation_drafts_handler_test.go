@@ -30,7 +30,7 @@ import (
 func TestDraftIsolation_SixCheckpoints_ZeroPollution(t *testing.T) {
 	db := testutil.SetupContractDB(t)
 	r, _ := setupGoldenSuiteTestServer(t, db)
-	reg := handlers.GlobalDecoderRegistry
+	reg, _ := handlers.GetDecoderRegistry()
 
 	adminUser, adminToken := createTestUser(t, db, "draft_iso_admin", config.AdminRole)
 
@@ -497,7 +497,7 @@ func TestDraftIsolation_SixCheckpoints_ZeroPollution(t *testing.T) {
 func TestMutationDraftsAPI_Generate_ExecuteSingleDebug_AndBatchStatusRBAC(t *testing.T) {
 	db := testutil.SetupContractDB(t)
 	r, _ := setupGoldenSuiteTestServer(t, db)
-	reg := handlers.GlobalDecoderRegistry
+	reg, _ := handlers.GetDecoderRegistry()
 
 	ownerUser, ownerToken := createTestUser(t, db, "draft_api_owner", "developer")
 	otherUser, otherToken := createTestUser(t, db, "draft_api_other", "developer")

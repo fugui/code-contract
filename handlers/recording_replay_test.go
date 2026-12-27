@@ -263,7 +263,7 @@ func TestSC05_SC07_SC08_EndToEndRecordingAndReplayPipeline(t *testing.T) {
 	if dec := handlers.GetGlobalReplayScheduler(); dec != nil {
 		_ = dec
 	}
-	decReg, _ := handlers.GlobalDecoderRegistry, error(nil)
+	decReg, _ := handlers.GetDecoderRegistry()
 	if decReg != nil {
 		_ = decReg.Reload()
 	}

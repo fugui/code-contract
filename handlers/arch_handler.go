@@ -93,17 +93,19 @@ type AttachExclusiveContractReq struct {
 }
 
 func reloadDecoderRegistryQuietly() {
-	if GlobalDecoderRegistry == nil {
+	reg := DefaultServerDeps().PeekDecoderRegistry()
+	if reg == nil {
 		return
 	}
-	_ = GlobalDecoderRegistry.Reload()
+	_ = reg.Reload()
 }
 
 func reloadDecoderRegistryForProductQuietly(productID uint) {
-	if GlobalDecoderRegistry == nil {
+	reg := DefaultServerDeps().PeekDecoderRegistry()
+	if reg == nil {
 		return
 	}
-	_ = GlobalDecoderRegistry.ReloadProduct(productID)
+	_ = reg.ReloadProduct(productID)
 }
 
 // writeArchLayerOrCycleError 统一映射架构层级校验、越权 409 与内部防环 409 响应

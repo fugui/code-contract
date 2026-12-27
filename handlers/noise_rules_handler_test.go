@@ -221,7 +221,7 @@ func TestRecordingSession_SyncExcludeRulesAndFilteredCount(t *testing.T) {
 	}))
 	defer mockAgent.Close()
 
-	_, orch, _ := handlers.InitRecorderAndDiff(db, handlers.GlobalDecoderRegistry)
+	_, orch, _ := handlers.InitRecorderAndDiff(db, handlers.DefaultServerDeps().PeekDecoderRegistry())
 	defer func() {
 		if orch != nil && orch.Assembler() != nil {
 			orch.Assembler().Close()

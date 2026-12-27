@@ -30,7 +30,7 @@ import (
 func TestSC40_RecordedRpcMutationToDraftPromotionEndToEnd(t *testing.T) {
 	db := testutil.SetupContractDB(t)
 	r, _ := setupGoldenSuiteTestServer(t, db)
-	reg := handlers.GlobalDecoderRegistry
+	reg, _ := handlers.GetDecoderRegistry()
 
 	ownerUser, ownerToken := createTestUser(t, db, "sc40_owner", "developer")
 	otherUser, otherToken := createTestUser(t, db, "sc40_other", "developer")

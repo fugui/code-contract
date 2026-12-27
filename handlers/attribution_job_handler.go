@@ -5,38 +5,15 @@ import (
 	"fmt"
 	"net/http"
 	"strconv"
-	"sync"
 
 	commonAudit "code-common/backend/audit"
 	commonModels "code-common/backend/models"
-	"code-contract/internal/server/decoder"
 	"code-contract/internal/server/topology"
 	"code-contract/models"
 	"github.com/gin-gonic/gin"
-	"gorm.io/gorm"
 )
 
-var (
-	globalAttrWorker   *topology.AttributionJobWorker
-	globalAttrWorkerMu sync.RWMutex
-)
-
-// InitGlobalAttributionJobWorker 初始化全局可续跑归因回补 Worker
-func InitGlobalAttributionJobWorker(db *gorm.DB, dec *decoder.Registry, broadcaster topology.EventBroadcaster) *topology.AttributionJobWorker {
-	globalAttrWorkerMu.Lock()
-	defer globalAttrWorkerMu.Unlock()
-	globalAttrWorker = topology.NewAttributionJobWorker(db, dec, broadcaster)
-	return globalAttrWorker
-}
-
-// GetGlobalAttributionJobWorker 获取全局归因回补 Worker
-func GetGlobalAttributionJobWorker() *topology.AttributionJobWorker {
-	globalAttrWorkerMu.RLock()
-	defer globalAttrWorkerMu.RUnlock()
-	return globalAttrWorker
-}
-
-// NotifyAttributionJobWorker 唤醒全局归因回补 Worker 处理新任务
+// NotifyAttributionJobWorker 唤醒归因回补 Worker 处理新任务
 func NotifyAttributionJobWorker() {
 	if w := GetGlobalAttributionJobWorker(); w != nil {
 		w.Notify()

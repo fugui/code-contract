@@ -186,3 +186,24 @@ func AssertContractImplProcessDisjoint(db *gorm.DB, moduleID uint64, contractID 
 	}
 	return nil
 }
+
+// IsArchProcessVisibleToUser 按 ADR-24 §5.4 规则 V2 校验 PROVISIONAL 标准进程可见性。
+func IsArchProcessVisibleToUser(ap models.ArchProcess, agentByID map[uint64]*models.Agent, userID uint, isAdmin bool) bool {
+	if ap.Lifecycle != models.ArchProcLifecycleProvisional {
+		return true
+	}
+	if isAdmin {
+		return true
+	}
+	if ap.OriginAgentID == nil || *ap.OriginAgentID == 0 {
+		return false
+	}
+	ag, ok := agentByID[*ap.OriginAgentID]
+	if !ok || ag == nil {
+		return false
+	}
+	if ag.Scope == models.ScopeShared {
+		return true
+	}
+	return ag.OwnerID != nil && *ag.OwnerID == userID
+}

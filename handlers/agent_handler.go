@@ -10,11 +10,9 @@ import (
 	"os"
 	"strconv"
 	"strings"
-	"sync"
 
 	commonAuth "code-common/backend/auth"
 	commonModels "code-common/backend/models"
-	"code-contract/config"
 	"code-contract/internal/server/hub"
 	"code-contract/models"
 
@@ -22,30 +20,6 @@ import (
 	"gorm.io/datatypes"
 	"gorm.io/gorm"
 )
-
-var (
-	GlobalHubManager *hub.Manager
-	hubOnce          sync.Once
-)
-
-// GetHubManager 获取或懒加载全局 Hub 管理器
-func GetHubManager() *hub.Manager {
-	if GlobalHubManager != nil {
-		return GlobalHubManager
-	}
-	hubOnce.Do(func() {
-		GlobalHubManager = hub.NewManager(models.DB, &config.AppConfig)
-	})
-	if GlobalHubManager == nil {
-		return hub.NewManager(models.DB, &config.AppConfig)
-	}
-	return GlobalHubManager
-}
-
-// ResetGlobalHubManager 供测试重置全局 Hub 管理器
-func ResetGlobalHubManager(m *hub.Manager) {
-	GlobalHubManager = m
-}
 
 // ListAgents GET /api/agents
 func ListAgents(c *gin.Context) {

@@ -8,7 +8,6 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
-	"sync"
 
 	commonAudit "code-common/backend/audit"
 	commonAuth "code-common/backend/auth"
@@ -22,35 +21,6 @@ import (
 	"code-contract/pkg/agentproto"
 	"github.com/gin-gonic/gin"
 )
-
-var (
-	discoverySvcMu     sync.RWMutex
-	globalDiscoverySvc *discovery.LiveDiscoveryService
-)
-
-// GetDiscoveryService returns or lazily initializes the global LiveDiscoveryService.
-func GetDiscoveryService() *discovery.LiveDiscoveryService {
-	discoverySvcMu.RLock()
-	svc := globalDiscoverySvc
-	discoverySvcMu.RUnlock()
-	if svc != nil {
-		return svc
-	}
-
-	discoverySvcMu.Lock()
-	defer discoverySvcMu.Unlock()
-	if globalDiscoverySvc == nil {
-		globalDiscoverySvc = discovery.NewLiveDiscoveryService(models.DB, GetHubManager())
-	}
-	return globalDiscoverySvc
-}
-
-// ResetGlobalDiscoveryService resets the global LiveDiscoveryService (used by tests).
-func ResetGlobalDiscoveryService(svc *discovery.LiveDiscoveryService) {
-	discoverySvcMu.Lock()
-	globalDiscoverySvc = svc
-	discoverySvcMu.Unlock()
-}
 
 func respondDiscoveryError(c *gin.Context, err error) {
 	switch {

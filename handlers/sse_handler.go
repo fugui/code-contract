@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"net/http"
 	"strconv"
-	"sync"
 	"time"
 
 	commonAuth "code-common/backend/auth"
@@ -28,41 +27,6 @@ var (
 type SSEBroker struct {
 	db   *gorm.DB
 	core *hub.SSEBroker
-}
-
-var (
-	globalSSEBroker   *SSEBroker
-	globalSSEBrokerMu sync.RWMutex
-)
-
-// InitGlobalSSEBroker 初始化全局 SSE Broker 并同步注入 hub 单例
-func InitGlobalSSEBroker(db *gorm.DB) *SSEBroker {
-	globalSSEBrokerMu.Lock()
-	defer globalSSEBrokerMu.Unlock()
-	core := hub.NewSSEBroker()
-	hub.SetGlobalSSEBroker(core)
-	globalSSEBroker = &SSEBroker{
-		db:   db,
-		core: core,
-	}
-	return globalSSEBroker
-}
-
-// GetGlobalSSEBroker 获取全局 SSE Broker
-func GetGlobalSSEBroker() *SSEBroker {
-	globalSSEBrokerMu.RLock()
-	defer globalSSEBrokerMu.RUnlock()
-	return globalSSEBroker
-}
-
-// ResetGlobalSSEBroker 测试或重置时使用
-func ResetGlobalSSEBroker(b *SSEBroker) {
-	globalSSEBrokerMu.Lock()
-	defer globalSSEBrokerMu.Unlock()
-	globalSSEBroker = b
-	if b != nil && b.core != nil {
-		hub.SetGlobalSSEBroker(b.core)
-	}
 }
 
 func (b *SSEBroker) ensureCore() *hub.SSEBroker {

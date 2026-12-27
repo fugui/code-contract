@@ -9,7 +9,6 @@ import (
 	"sort"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 
 	commonAudit "code-common/backend/audit"
@@ -21,11 +20,6 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"gorm.io/gorm"
-)
-
-var (
-	globalSyncScheduler   *gitclient.SyncScheduler
-	globalSyncSchedulerMu sync.RWMutex
 )
 
 // MakeSSEEventBroadcaster 将全局 SSEBroker 适配为 gitclient.EventBroadcaster。
@@ -53,43 +47,6 @@ func MakeSyncJobProgressBroadcaster(broker *SSEBroker) gitclient.SyncJobBroadcas
 	return func(evt gitclient.SyncJobProgressEvent) {
 		broker.BroadcastProtoSyncJobProgressForProduct(evt.ProductID, evt)
 	}
-}
-
-// InitGlobalSyncScheduler 注册全局 ADR-26 SyncScheduler 单例。
-func InitGlobalSyncScheduler(sched *gitclient.SyncScheduler) {
-	globalSyncSchedulerMu.Lock()
-	defer globalSyncSchedulerMu.Unlock()
-	if sched != nil {
-		configureScheduledProgress(sched)
-	}
-	globalSyncScheduler = sched
-}
-
-// GetGlobalSyncScheduler 读取已初始化的全局 SyncScheduler。
-func GetGlobalSyncScheduler() *gitclient.SyncScheduler {
-	globalSyncSchedulerMu.RLock()
-	defer globalSyncSchedulerMu.RUnlock()
-	return globalSyncScheduler
-}
-
-// EnsureSyncScheduler 获取或按需懒初始化全局 SyncScheduler。
-func EnsureSyncScheduler(db *gorm.DB, reg *decoder.Registry, broker *SSEBroker) *gitclient.SyncScheduler {
-	if sched := GetGlobalSyncScheduler(); sched != nil {
-		if broker != nil {
-			sched.SetJobBroadcaster(MakeSyncJobProgressBroadcaster(broker))
-		}
-		return sched
-	}
-	globalSyncSchedulerMu.Lock()
-	defer globalSyncSchedulerMu.Unlock()
-	if globalSyncScheduler == nil {
-		globalSyncScheduler = gitclient.NewSyncScheduler(db, reg, MakeSSEEventBroadcaster(broker), &config.AppConfig)
-		configureScheduledProgress(globalSyncScheduler)
-	}
-	if broker != nil {
-		globalSyncScheduler.SetJobBroadcaster(MakeSyncJobProgressBroadcaster(broker))
-	}
-	return globalSyncScheduler
 }
 
 // GetGitReposSyncSummaryHandler 返回 500+ 平台仓 6 态统计汇总与最近任务状态 (GET /api/git-repos/sync-summary)。

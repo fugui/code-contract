@@ -69,16 +69,19 @@ func main() {
 	// 3. 初始化异步操作审计引擎
 	commonAudit.Init(models.DB)
 
-	// 4. 初始化 Protobuf 解码注册中心与 Agent 调度中枢
+	// 4. 构建显式依赖容器 ServerDeps 并初始化 Protobuf 解码注册中心与 Agent 调度中枢
+	deps := handlers.NewServerDeps(models.DB, &config.AppConfig)
+	handlers.SetDefaultServerDeps(deps)
+
 	decoderReg, err := decoder.NewRegistry(models.DB)
 	if err != nil {
 		log.Printf("[%s] 初始化 Protobuf 解码中心警告: %v", config.ServiceName, err)
 	} else {
-		handlers.ResetGlobalDecoderRegistry(decoderReg)
+		deps.SetDecoderRegistry(decoderReg)
 	}
 
 	hubMgr := hub.NewManager(models.DB, &config.AppConfig)
-	handlers.ResetGlobalHubManager(hubMgr)
+	deps.SetHubManager(hubMgr)
 
 	// 5. 初始化协同录制双轨管道与双层 Diff 重放调度引擎
 	assembler, orchestrator, replaySched := handlers.InitRecorderAndDiff(models.DB, decoderReg)
@@ -134,24 +137,24 @@ func main() {
 	}
 	go orchestrator.WatchRecordings(rootCtx)
 	hubMgr.StartHeartbeatLoop(rootCtx)
-	reconciler := discovery.NewPhysicalReconciler(models.DB, handlers.GetDiscoveryService())
+	reconciler := discovery.NewPhysicalReconciler(models.DB, deps.DiscoveryService())
 	reconciler.SetRearmHook(func(ctx context.Context, agentID uint64) {
 		_, _ = hubMgr.AutoRearmAgent(ctx, agentID)
 	})
 	reconciler.Start(rootCtx)
 	topology.NewArchElementSyncReconciler(models.DB, nil).StartPeriodicReconciler(rootCtx, 5*time.Minute)
-	attrWorker := handlers.InitGlobalAttributionJobWorker(models.DB, decoderReg, handlers.GetGlobalSSEBroker())
+	broker := deps.SSEBroker()
+	attrWorker := deps.InitAttributionJobWorker(models.DB, decoderReg, broker)
 	attrWorker.Start(rootCtx)
 	syncSched := gitclient.NewSyncScheduler(
 		models.DB,
 		decoderReg,
-		handlers.MakeSSEEventBroadcaster(handlers.GetGlobalSSEBroker()),
+		handlers.MakeSSEEventBroadcaster(broker),
 		&config.AppConfig,
 	)
-	syncSched.SetJobBroadcaster(handlers.MakeSyncJobProgressBroadcaster(handlers.GetGlobalSSEBroker()))
-	handlers.InitGlobalSyncScheduler(syncSched)
+	syncSched.SetJobBroadcaster(handlers.MakeSyncJobProgressBroadcaster(broker))
+	deps.SetSyncScheduler(syncSched)
 	syncSched.Start(rootCtx)
-	broker := handlers.GetGlobalSSEBroker()
 	gitclient.InitGlobalMRMergeScheduler(syncSched, time.Duration(config.AppConfig.ProtoPipeline.MRMergeDebounceSec)*time.Second)
 	go func(ctx context.Context) {
 		notifier := notify.NewDispatcher(models.DB, broker)
@@ -202,7 +205,9 @@ func main() {
 				log.Printf("[%s] 关闭审计引擎出现异常: %v", config.ServiceName, closeErr)
 			}
 		},
-		RegisterRoutes: RegisterAPIRoutes,
+		RegisterRoutes: func(r *gin.Engine) {
+			handlers.RegisterAPIRoutesWithDeps(r, deps)
+		},
 	})
 	if err != nil {
 		log.Fatalf("[%s] 服务运行异常退出: %v", config.ServiceName, err)

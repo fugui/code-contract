@@ -10,7 +10,6 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 
 	commonAuth "code-common/backend/auth"
@@ -23,32 +22,6 @@ import (
 	"github.com/gin-gonic/gin"
 	"gorm.io/gorm"
 )
-
-var (
-	globalOrchestrator   *recorder.Orchestrator
-	globalOrchestratorMu sync.RWMutex
-)
-
-// InitGlobalOrchestrator 初始化全局录制编排器
-func InitGlobalOrchestrator(o *recorder.Orchestrator) {
-	globalOrchestratorMu.Lock()
-	defer globalOrchestratorMu.Unlock()
-	globalOrchestrator = o
-}
-
-// GetGlobalOrchestrator 获取全局录制编排器
-func GetGlobalOrchestrator() *recorder.Orchestrator {
-	globalOrchestratorMu.RLock()
-	defer globalOrchestratorMu.RUnlock()
-	return globalOrchestrator
-}
-
-// ResetGlobalOrchestrator 重置全局录制编排器
-func ResetGlobalOrchestrator(o *recorder.Orchestrator) {
-	globalOrchestratorMu.Lock()
-	defer globalOrchestratorMu.Unlock()
-	globalOrchestrator = o
-}
 
 // ListRecordingSessions 分页检索录制批次 (GET /api/recording-sessions)
 func ListRecordingSessions(c *gin.Context) {

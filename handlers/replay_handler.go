@@ -7,7 +7,6 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
-	"sync"
 
 	commonAuth "code-common/backend/auth"
 	commonModels "code-common/backend/models"
@@ -20,32 +19,6 @@ import (
 	"github.com/gin-gonic/gin"
 	"gorm.io/gorm"
 )
-
-var (
-	globalReplayScheduler   *diff.ReplayScheduler
-	globalReplaySchedulerMu sync.RWMutex
-)
-
-// InitGlobalReplayScheduler 初始化全局重放调度器
-func InitGlobalReplayScheduler(s *diff.ReplayScheduler) {
-	globalReplaySchedulerMu.Lock()
-	defer globalReplaySchedulerMu.Unlock()
-	globalReplayScheduler = s
-}
-
-// GetGlobalReplayScheduler 获取全局重放调度器
-func GetGlobalReplayScheduler() *diff.ReplayScheduler {
-	globalReplaySchedulerMu.RLock()
-	defer globalReplaySchedulerMu.RUnlock()
-	return globalReplayScheduler
-}
-
-// ResetGlobalReplayScheduler 重置全局重放调度器
-func ResetGlobalReplayScheduler(s *diff.ReplayScheduler) {
-	globalReplaySchedulerMu.Lock()
-	defer globalReplaySchedulerMu.Unlock()
-	globalReplayScheduler = s
-}
 
 // ListReplayTasks 分页检索重放任务 (GET /api/replay-tasks)
 func ListReplayTasks(c *gin.Context) {
@@ -457,7 +430,7 @@ func GetReplayItemDetail(c *gin.Context) {
 	}
 
 	// 历史报告展示任务已保存的解码结果。当前默认版本不能解释其他池的历史响应。
-	dec := GlobalDecoderRegistry
+	dec := depsFromContext(c).PeekDecoderRegistry()
 	if task != nil && task.VersionID != 0 {
 		dec = nil
 	}

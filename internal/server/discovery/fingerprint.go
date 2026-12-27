@@ -8,6 +8,7 @@ import (
 	"sort"
 	"strings"
 
+	"code-contract/internal/server/topology/archsnap"
 	"code-contract/models"
 )
 
@@ -350,23 +351,7 @@ func toCandidateDTOs(aps []models.ArchProcess, tier string) []ProcessCandidateDT
 
 // IsArchProcessVisibleToUser 按 ADR-24 §5.4 规则 V2 校验 PROVISIONAL 标准进程可见性
 func IsArchProcessVisibleToUser(ap models.ArchProcess, agentByID map[uint64]*models.Agent, userID uint, isAdmin bool) bool {
-	if ap.Lifecycle != models.ArchProcLifecycleProvisional {
-		return true
-	}
-	if isAdmin {
-		return true
-	}
-	if ap.OriginAgentID == nil || *ap.OriginAgentID == 0 {
-		return false
-	}
-	ag, ok := agentByID[*ap.OriginAgentID]
-	if !ok || ag == nil {
-		return false
-	}
-	if ag.Scope == models.ScopeShared {
-		return true
-	}
-	return ag.OwnerID != nil && *ag.OwnerID == userID
+	return archsnap.IsArchProcessVisibleToUser(ap, agentByID, userID, isAdmin)
 }
 
 // NormalizeArchProcessCode 将原始进程名规范化为标准 ArchProcess.Code 片段

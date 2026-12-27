@@ -204,7 +204,7 @@ func doAuthedJSONReq(r *gin.Engine, method, path, token string, productID uint, 
 func TestMutationWorkbench_M67_EndToEndAPIs_D1D3D6_AndConcurrency(t *testing.T) {
 	db := testutil.SetupContractDB(t)
 	r, _ := setupGoldenSuiteTestServer(t, db)
-	reg := handlers.GlobalDecoderRegistry
+	reg, _ := handlers.GetDecoderRegistry()
 
 	adminUser, adminToken := createTestUser(t, db, "mut_admin", config.AdminRole)
 	ownerUser, ownerToken := createTestUser(t, db, "mut_owner", "developer")
