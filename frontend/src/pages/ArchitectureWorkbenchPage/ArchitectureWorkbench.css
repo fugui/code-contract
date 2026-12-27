@@ -1,0 +1,638 @@
+/* 左侧架构树面板 */
+.code-tree-panel {
+  width: 380px;
+  flex-shrink: 0;
+  height: 100%;
+  min-height: 0;
+  overflow: hidden;
+  border-right: 1px solid var(--color-border-primary);
+  padding: 1.25rem 0.875rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.875rem;
+  background: transparent;
+  box-sizing: border-box;
+}
+
+/* 架构元素工作台左右分栏拖拽手柄 */
+.code-arch-split-resizer {
+  width: 8px;
+  margin: 0 -4px;
+  cursor: col-resize;
+  position: relative;
+  z-index: 10;
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  user-select: none;
+  background: transparent;
+}
+
+.code-arch-split-resizer::after {
+  content: '';
+  width: 2px;
+  height: 100%;
+  background: transparent;
+  transition: background-color 0.15s ease, width 0.15s ease;
+}
+
+.code-arch-split-resizer:hover::after,
+.code-arch-split-resizer--dragging::after {
+  background: var(--color-primary);
+  width: 3px;
+}
+
+/* 视角双模切换器 (方案 2: 逻辑架构树 vs 物理进程树) */
+.code-tree-view-tabs {
+  display: flex;
+  background: var(--color-bg-muted);
+  border-radius: var(--radius-md);
+  padding: 2px;
+  gap: 2px;
+}
+
+.code-tree-view-tab {
+  flex: 1;
+  border: none;
+  background: transparent;
+  font-size: 0.8rem;
+  font-weight: 500;
+  padding: 0.4rem 0.5rem;
+  border-radius: var(--radius-sm);
+  cursor: pointer;
+  color: var(--color-text-secondary);
+  transition: all 0.15s ease;
+  text-align: center;
+}
+
+.code-tree-view-tab:hover {
+  color: var(--color-text-primary);
+}
+
+.code-tree-view-tab--active {
+  background: var(--color-bg-surface);
+  color: var(--color-primary);
+  font-weight: 600;
+  box-shadow: var(--shadow-sm);
+}
+
+.code-tree-panel__header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+}
+
+.code-tree-panel__title {
+  margin: 0;
+  font-size: 1.05rem;
+  font-weight: 600;
+  color: var(--color-text-primary);
+}
+
+/* 搜索框 */
+.code-tree-search-wrapper {
+  position: relative;
+  display: flex;
+  align-items: center;
+}
+
+.code-tree-search-icon {
+  position: absolute;
+  left: 0.75rem;
+  color: var(--color-text-muted);
+  pointer-events: none;
+}
+
+.code-tree-search-input {
+  width: 100%;
+  padding: 0.45rem 0.75rem 0.45rem 2.1rem;
+  font-size: 0.825rem;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--color-border-primary);
+  background: var(--color-bg-input);
+  color: var(--color-text-primary);
+  outline: none;
+  transition: border-color 0.15s ease, box-shadow 0.15s ease;
+}
+
+.code-tree-search-input:focus {
+  border-color: var(--color-primary);
+  box-shadow: 0 0 0 2px var(--color-primary-subtle);
+}
+
+.code-tree-search-input::placeholder {
+  color: var(--color-text-muted);
+}
+
+/* 树列表容器 */
+.code-tree-list-container {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+  padding-left: 0;
+  padding-right: 0.25rem;
+  margin-left: 0;
+}
+
+.code-tree-empty,
+.code-tree-empty-sub {
+  color: var(--color-text-muted);
+  font-size: 0.8rem;
+  padding: 1.5rem 0.5rem;
+  text-align: center;
+}
+
+.code-tree-empty-sub {
+  text-align: left;
+  padding: 0.35rem 0.6rem;
+  font-style: italic;
+  font-size: 0.775rem;
+}
+
+/* 树节点共享基础规则位于 frontend/src/index.css，此处仅保留架构树分组与模块层级规则 */
+/* L2: 功能组节点 - 垂直领域聚合层 */
+.code-tree-node--group {
+  font-weight: 500;
+  color: var(--color-text-primary);
+  padding: 0.35rem 0.5rem;
+}
+
+/* L3: 功能模块节点 - 最小服务叶子节点 */
+.code-tree-node--module {
+  font-weight: 400;
+  font-size: 0.825rem;
+  color: var(--color-text-secondary);
+  padding: 0.3rem 0.5rem;
+}
+
+.code-tree-node--module:hover {
+  color: var(--color-text-primary);
+  background: var(--color-bg-hover);
+}
+
+.code-tree-node--module.code-tree-node--selected {
+  color: var(--color-primary);
+  background: var(--color-primary-subtle);
+  font-weight: 600;
+}
+
+/* 树内图标 */
+.code-tree-node .code-tree-icon {
+  flex-shrink: 0;
+}
+
+.code-tree-node .code-tree-icon--subsystem {
+  color: var(--color-primary);
+}
+
+.code-tree-node .code-tree-icon--group {
+  color: var(--color-warning, #f59e0b);
+}
+
+.code-tree-node .code-tree-icon--module {
+  color: var(--color-primary);
+}
+
+.code-tree-node__left {
+  display: flex;
+  align-items: center;
+  gap: 0.35rem;
+  flex: 1;
+  min-width: 0;
+}
+
+.code-tree-expand-btn {
+  background: transparent;
+  border: none;
+  color: var(--color-text-muted);
+  cursor: pointer;
+  padding: 0;
+  width: 16px;
+  height: 16px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  transition: color 0.15s ease;
+}
+
+.code-tree-expand-btn:hover {
+  color: var(--color-text-primary);
+}
+
+/* 展开占位符: 保证叶子节点与无子项节点严格保持列对齐 */
+.code-tree-expand-placeholder {
+  width: 16px;
+  height: 16px;
+  display: inline-block;
+  flex-shrink: 0;
+}
+
+.code-tree-node__name {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 0.85rem;
+  color: inherit;
+  font-weight: inherit;
+}
+
+.code-tree-node--module .code-tree-node__name {
+  font-size: 0.825rem;
+}
+
+/* 英文编码芯片 */
+.code-tree-node__code-chip,
+.code-tree-node__code {
+  color: var(--color-text-muted);
+  font-family: var(--font-family-mono);
+  font-size: 0.72rem;
+  background: var(--color-bg-muted);
+  border: 1px solid var(--color-border-secondary);
+  border-radius: var(--radius-xs);
+  padding: 0.05rem 0.3rem;
+  margin-left: 0.25rem;
+  font-weight: normal;
+  max-width: 110px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  flex-shrink: 2;
+  flex-grow: 0;
+}
+
+.code-tree-node--selected .code-tree-node__code-chip,
+.code-tree-node--selected .code-tree-node__code {
+  border-color: var(--color-primary);
+  color: var(--color-primary);
+  opacity: 0.85;
+}
+
+.code-tree-node__badge {
+  font-size: 0.68rem;
+  padding: 0.05rem 0.35rem;
+  border-radius: var(--radius-full);
+  background: var(--color-bg-muted);
+  color: var(--color-text-muted);
+  border: 1px solid var(--color-border-secondary);
+  flex-shrink: 0;
+  white-space: nowrap;
+  font-family: var(--font-family-mono);
+}
+
+/* 节点悬浮操作栏 - 采用绝对定位悬浮于右侧，避免未悬停时占满宽度挤压文字 */
+.code-tree-node__actions {
+  position: absolute;
+  right: 0.35rem;
+  top: 50%;
+  transform: translateY(-50%);
+  display: flex;
+  align-items: center;
+  gap: 0.15rem;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.15s ease;
+  background: var(--color-bg-surface);
+  border: 1px solid var(--color-border-secondary);
+  border-radius: var(--radius-sm);
+  padding: 0.1rem 0.25rem;
+  box-shadow: var(--shadow-md);
+  z-index: 5;
+}
+
+.code-tree-node:hover .code-tree-node__actions {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+.code-tree-node--selected .code-tree-node__actions {
+  background: var(--color-bg-surface);
+  border-color: var(--color-primary-subtle);
+}
+
+.code-tree-action-btn {
+  background: transparent;
+  border: none;
+  cursor: pointer;
+  color: var(--color-text-secondary);
+  padding: 0.2rem;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: var(--radius-xs);
+  transition: color 0.15s ease, background-color 0.15s ease;
+}
+
+.code-tree-action-btn:hover {
+  color: var(--color-primary);
+  background: var(--color-bg-hover);
+}
+
+.code-tree-action-btn--danger:hover {
+  color: var(--color-danger);
+}
+
+/* 树子项嵌套容器与导向参考线 (Indent Guide Lines) - 紧凑缩进保护可用文字宽度 */
+.code-tree-children {
+  display: flex;
+  flex-direction: column;
+  gap: 0.15rem;
+  margin-left: 0.75rem;
+  padding-left: 0.45rem;
+  border-left: 1.5px dashed var(--color-border-primary);
+  margin-top: 0.2rem;
+  margin-bottom: 0.25rem;
+}
+
+.code-tree-modules-container {
+  display: flex;
+  flex-direction: column;
+  gap: 0.15rem;
+}
+
+/* 物理进程树节点变体 */
+.code-tree-node--proc-group {
+  font-weight: 600;
+  color: var(--color-text-primary);
+}
+
+.code-tree-node--process {
+  color: var(--color-text-primary);
+}
+
+.code-tree-node--module-leaf {
+  color: var(--color-text-secondary);
+  font-size: 0.8rem;
+}
+
+.code-tree-node--module-leaf:hover {
+  color: var(--color-text-primary);
+}
+
+/* 快捷新建进程嵌入卡片 */
+.code-quick-process-panel {
+  border: 1px dashed var(--color-border-primary);
+  border-radius: var(--radius-md);
+  padding: 0.75rem;
+  background: var(--color-bg-muted);
+  display: flex;
+  flex-direction: column;
+  gap: 0.6rem;
+  margin-top: 0.5rem;
+}
+
+.code-quick-process-title {
+  font-size: 0.8rem;
+  font-weight: 600;
+  color: var(--color-text-primary);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.code-quick-process-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr 100px auto;
+  gap: 0.5rem;
+  align-items: center;
+}
+
+/* 通用抽屉底部操作区 */
+.code-drawer-footer {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 0.75rem;
+  width: 100%;
+}
+
+/* 右侧详情面包屑与容器 */
+.code-module-pane {
+  flex: 1;
+  min-width: 0;
+  height: 100%;
+  min-height: 0;
+  background: transparent;
+  border: none;
+  border-radius: 0;
+  padding: 1.25rem 1.5rem;
+  display: flex;
+  flex-direction: column;
+  gap: 1.25rem;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.code-module-breadcrumb-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+  min-height: 28px;
+}
+
+.code-module-breadcrumb {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+  font-size: 0.8rem;
+  color: var(--color-text-muted);
+}
+
+.code-module-breadcrumb__item {
+  color: var(--color-text-secondary);
+}
+
+.code-module-breadcrumb__item--current {
+  color: var(--color-text-primary);
+  font-weight: 600;
+}
+
+.code-module-breadcrumb__sep {
+  color: var(--color-text-muted);
+  flex-shrink: 0;
+}
+
+.code-module-selector-tabs {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  overflow-x: auto;
+  padding-bottom: 0.4rem;
+}
+
+.code-module-tab-chip {
+  display: inline-flex;
+  flex-direction: column;
+  padding: 0.4rem 0.75rem;
+  background: var(--color-bg-muted);
+  border: 1px solid var(--color-border-subtle);
+  border-radius: var(--radius-md);
+  cursor: pointer;
+  text-align: left;
+  transition: all 0.15s ease;
+}
+
+.code-module-tab-chip:hover {
+  background: var(--color-bg-hover);
+}
+
+.code-module-tab-chip--active {
+  background: var(--color-primary-subtle);
+  border-color: var(--color-primary);
+}
+
+.code-module-chip__code {
+  font-family: var(--font-family-mono);
+  font-size: 0.75rem;
+  color: var(--color-primary);
+  font-weight: 700;
+}
+
+.code-module-chip__name {
+  font-size: 0.8rem;
+  color: var(--color-text-primary);
+}
+
+/* 拓扑画布 */
+.code-topology-view {
+  background: var(--color-bg-surface);
+  border: 1px solid var(--color-border-primary);
+  border-radius: var(--radius-lg);
+  padding: 1rem;
+  display: flex;
+  flex-direction: column;
+  gap: 1rem;
+}
+
+.code-topology-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+  flex-wrap: wrap;
+}
+
+.code-topology-legend {
+  display: flex;
+  align-items: center;
+  gap: 1rem;
+  font-size: 0.775rem;
+}
+
+.code-legend-dot {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+}
+
+.code-legend-dot::before {
+  content: '';
+  width: 10px;
+  height: 10px;
+  border-radius: var(--radius-full);
+}
+
+.code-legend-dot--cross::before {
+  background: var(--color-primary);
+}
+
+.code-legend-dot--intra::before {
+  background: var(--color-success);
+}
+
+.code-legend-dot--external::before {
+  background: var(--color-warning);
+}
+
+.code-topology-canvas-wrap {
+  position: relative;
+  min-height: 480px;
+  background: var(--color-bg-muted);
+  border-radius: var(--radius-md);
+  overflow: hidden;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.code-topology-svg {
+  width: 100%;
+  height: 480px;
+}
+
+.code-topology-node-group {
+  cursor: pointer;
+}
+
+.code-node-text {
+  font-family: var(--font-family-mono);
+  font-size: 11px;
+  font-weight: 700;
+}
+
+.code-node-subtext {
+  font-size: 10px;
+}
+
+.code-edge-label {
+  font-family: var(--font-family-mono);
+  font-size: 9px;
+}
+
+.code-node-popover {
+  position: absolute;
+  top: 1rem;
+  right: 1rem;
+  width: 260px;
+  background: var(--color-bg-surface);
+  border: 1px solid var(--color-border-primary);
+  border-radius: var(--radius-md);
+  padding: 0.85rem;
+  box-shadow: var(--shadow-lg);
+}
+
+.code-node-popover__header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  border-bottom: 1px solid var(--color-border-subtle);
+  padding-bottom: 0.4rem;
+  margin-bottom: 0.6rem;
+}
+
+/* 一致性报告卡片 */
+.code-stats-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+  gap: 1rem;
+}
+
+.code-stat-card {
+  background: var(--color-bg-surface);
+  border: 1px solid var(--color-border-primary);
+  border-radius: var(--radius-md);
+  padding: 0.85rem 1rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+}
+
+.code-stat-card__value {
+  font-size: 1.5rem;
+  font-weight: 800;
+  color: var(--color-text-primary);
+}
+
+.code-stat-card__desc {
+  font-size: 0.725rem;
+  color: var(--color-text-muted);
+}
+

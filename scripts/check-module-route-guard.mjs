@@ -16,6 +16,7 @@ const CHECK_EXTS = new Set(['.ts', '.tsx']);
 
 const ROUTER_IMPORT_WHITELIST = new Set([
   'App.tsx',
+  path.join('routes', 'legacyRedirects.tsx'),
   path.join('hooks', 'useModulePath.ts'),
   path.join('components', 'ModuleLink.tsx'),
 ]);

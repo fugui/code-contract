@@ -1,3 +1,4 @@
+import './ProtoSchemaLedger.css';
 export * from './SchemaAssetLedgerTable';
 export * from './SchemaAssetInspectDrawer';
 export * from './OperationMappingTable';

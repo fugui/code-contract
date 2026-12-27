@@ -38,6 +38,7 @@ module.exports = {
     {
       files: [
         'src/App.tsx',
+        'src/routes/legacyRedirects.tsx',
         'src/hooks/useModulePath.ts',
         'src/components/ModuleLink.tsx',
         'src/**/__tests__/**',

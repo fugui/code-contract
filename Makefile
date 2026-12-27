@@ -99,6 +99,7 @@ lint-arch:
 	go test ./handlers -run TestArchitectureGuard
 	node scripts/check-terminology-guard.mjs
 	node scripts/check-module-route-guard.mjs
+	node scripts/check-file-size-guard.mjs
 
 # 清空本地 contract_* 业务数据并恢复内置检查规则与标准词库（保留 contract_settings 与平台共享表）
 reset-db:

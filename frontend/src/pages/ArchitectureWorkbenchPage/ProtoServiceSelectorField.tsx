@@ -1,4 +1,5 @@
 import React from 'react';
+import './ModuleContractDetailPane.css';
 import { FileCode, Edit3 } from 'lucide-react';
 import type { ClaimableProtoServiceItem, ServiceContract } from '../../types';
 

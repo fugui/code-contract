@@ -1,4 +1,5 @@
 import React, { useState } from 'react';
+import './PacketAnatomyDrawer.css';
 import { Drawer } from '@code/common';
 import type { PacketAnatomyDrawerDTO } from '../../types';
 import type { PacketInspectorViewMode } from './types';

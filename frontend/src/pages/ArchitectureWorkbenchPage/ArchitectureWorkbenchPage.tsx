@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import './ArchitectureWorkbench.css';
 import { useSearchParams } from 'react-router-dom';
 import { Inbox, Layers, Server } from 'lucide-react';
 import { Drawer, Modal } from '@code/common';

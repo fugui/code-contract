@@ -538,13 +538,15 @@ describe('M19-P5 & M19-P6: TopologyFocusAndPersistenceWorkbench Suite', () => {
     expect(archCanvasContent).toContain('zoomOnDoubleClick={false}');
 
     // 4. 右侧侧边抽屉互斥守卫：打开节点/边/书签/待办抽屉时必须互斥关闭其他侧边抽屉，防止 mask={false} 下 520px 的边画像与 480px 的节点画像层叠露边
-    const tabPaneContent = fs.readFileSync(
-      path.join(srcRoot, 'pages/ArchitectureWorkbenchPage/ArchTopologyTabPane.tsx'),
+    const tabPaneStateContent = fs.readFileSync(
+      path.join(srcRoot, 'pages/ArchitectureWorkbenchPage/topology/useTopologyState.ts'),
       'utf-8'
     );
-    expect(tabPaneContent).toContain('// 互斥关闭右侧其他侧边抽屉');
-    expect(tabPaneContent).toContain('setIsEdgeDrawerOpen(false);');
-    expect(tabPaneContent).toContain('setIsNodeDrawerOpen(false);');
+    expect(tabPaneStateContent).toContain('// 互斥关闭右侧其他侧边抽屉');
+    expect(tabPaneStateContent).toContain('edgeDrawerOpen: false');
+    expect(tabPaneStateContent).toContain('nodeDrawerOpen: false');
+    expect(tabPaneStateContent).toContain('bookmarkDrawerOpen: false');
+    expect(tabPaneStateContent).toContain('pendingDrawerOpen: false');
   });
 
   // §3.7: testThreeStateInteraction_DoubleClickDrillIn_ActionBar_AndRelationsDrawer
@@ -668,6 +670,10 @@ describe('M19-P5 & M19-P6: TopologyFocusAndPersistenceWorkbench Suite', () => {
       path.join(srcRoot, 'pages/ArchitectureWorkbenchPage/ArchTopologyTabPane.tsx'),
       'utf-8'
     );
+    const layoutsHookContent = fs.readFileSync(
+      path.join(srcRoot, 'pages/ArchitectureWorkbenchPage/topology/useTopologyLayouts.ts'),
+      'utf-8'
+    );
     const archCanvasContent = fs.readFileSync(
       path.join(srcRoot, 'components/ArchCanvas/ArchCanvas.tsx'),
       'utf-8'
@@ -681,11 +687,12 @@ describe('M19-P5 & M19-P6: TopologyFocusAndPersistenceWorkbench Suite', () => {
       'utf-8'
     );
 
-    // 1. 验证 ArchTopologyTabPane 在 handleTogglePin 中包含即时 Toast 提示与草稿调度保存
-    expect(tabPaneContent).toContain('handleTogglePin');
-    expect(tabPaneContent).toContain('toast.info(`已固定「${displayName}」位置，重新排版时将保留原位`);');
-    expect(tabPaneContent).toContain('toast.info(`已取消「${displayName}」位置固定`);');
-    expect(tabPaneContent).toContain('scheduleSaveDraft(next);');
+    // 1. 验证 ArchTopologyTabPane 透传且 useTopologyLayouts 在 handleTogglePin 中包含即时 Toast 提示与草稿调度保存
+    expect(tabPaneContent).toContain('onTogglePin={st.layouts.handleTogglePin}');
+    expect(layoutsHookContent).toContain('handleTogglePin');
+    expect(layoutsHookContent).toContain('toast.info(`已固定「${displayName}」位置，重新排版时将保留原位`);');
+    expect(layoutsHookContent).toContain('toast.info(`已取消「${displayName}」位置固定`);');
+    expect(layoutsHookContent).toContain('scheduleSaveDraft(next);');
 
     // 2. 验证 ArchCanvas 与 useElkLayout 拥有就地响应 pinnedNodeIds 变更更新 isPinned 的轻量同步机制
     expect(archCanvasContent).toContain('pinnedNodeIds?.has(node.id)');
