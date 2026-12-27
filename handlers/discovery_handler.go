@@ -76,7 +76,7 @@ func GetDiscoveryLive(c *gin.Context) {
 		userID = uc.UserID
 	}
 
-	resp, err := GetDiscoveryService().GetLiveDiscovery(c.Request.Context(), agentID, csgAddr, refresh, userID, isAdmin)
+	resp, err := depsFromContext(c).DiscoveryService().GetLiveDiscovery(c.Request.Context(), agentID, csgAddr, refresh, userID, isAdmin)
 	if err != nil {
 		respondDiscoveryError(c, err)
 		return
@@ -158,7 +158,7 @@ func CreateDiscoverySnapshot(c *gin.Context) {
 	}
 	csgAddr := strings.TrimSpace(req.CSGAddr)
 
-	live, err := GetDiscoveryService().GetLiveDiscovery(c.Request.Context(), agentID, csgAddr, false, userID, isAdmin)
+	live, err := depsFromContext(c).DiscoveryService().GetLiveDiscovery(c.Request.Context(), agentID, csgAddr, false, userID, isAdmin)
 	if err != nil {
 		respondDiscoveryError(c, err)
 		return
@@ -385,7 +385,7 @@ func DiffDiscoverySnapshots(c *gin.Context) {
 		}
 	} else {
 		csgAddr := strings.TrimSpace(c.Query("csg_addr"))
-		rp, err := GetDiscoveryService().GetLiveDiscovery(c.Request.Context(), liveAgentID, csgAddr, false, userID, isAdmin)
+		rp, err := depsFromContext(c).DiscoveryService().GetLiveDiscovery(c.Request.Context(), liveAgentID, csgAddr, false, userID, isAdmin)
 		if err != nil {
 			respondDiscoveryError(c, err)
 			return
@@ -460,7 +460,7 @@ func EnrollDiscoveryProcesses(c *gin.Context) {
 		targetGroupIDPtr = &gid
 	}
 
-	res, err := discovery.Enroll(c.Request.Context(), models.DB, GetDiscoveryService(), discovery.EnrollInput{
+	res, err := discovery.Enroll(c.Request.Context(), models.DB, depsFromContext(c).DiscoveryService(), discovery.EnrollInput{
 		AgentID:       uint64(req.AgentID),
 		CSGAddr:       strings.TrimSpace(req.CSGAddr),
 		TargetGroupID: targetGroupIDPtr,
@@ -479,7 +479,7 @@ func EnrollDiscoveryProcesses(c *gin.Context) {
 	}
 
 	if res.DecoderReloaded {
-		if reg, rErr := GetDecoderRegistry(); rErr == nil && reg != nil {
+		if reg, rErr := depsFromContext(c).DecoderRegistry(); rErr == nil && reg != nil {
 			if reloadErr := reg.ReloadProduct(productID); reloadErr != nil {
 				log.Printf("[Discovery] 纳管同步撮合后重载解码器失败: %v", reloadErr)
 			}
@@ -558,11 +558,12 @@ func QuickRecordDiscovery(c *gin.Context) {
 	}
 
 	var syncer discovery.AgentMonitorSyncer
-	if orch := GetGlobalOrchestrator(); orch != nil {
+	deps := depsFromContext(c)
+	if orch := deps.Orchestrator(); orch != nil {
 		syncer = &orchestratorMonitorSyncer{orch: orch}
 	}
 
-	res, err := discovery.ExecuteQuickRecordSaga(c.Request.Context(), models.DB, GetDiscoveryService(), syncer, discovery.QuickRecordInput{
+	res, err := discovery.ExecuteQuickRecordSaga(c.Request.Context(), models.DB, deps.DiscoveryService(), syncer, discovery.QuickRecordInput{
 		ProductID:                 productID,
 		AgentID:                   uint64(req.AgentID),
 		ProcessKeys:               req.ProcessKeys,
@@ -682,7 +683,7 @@ func BuildDiscoverySimulationPlan(c *gin.Context) {
 		userID = uc.UserID
 	}
 
-	plan, err := discovery.BuildSimulationPlan(c.Request.Context(), models.DB, GetDiscoveryService(), discovery.SimulationPlanInput{
+	plan, err := discovery.BuildSimulationPlan(c.Request.Context(), models.DB, depsFromContext(c).DiscoveryService(), discovery.SimulationPlanInput{
 		AgentID:       uint64(req.AgentID),
 		ArchProcessID: uint64(req.ArchProcessID),
 		ProcessKey:    strings.TrimSpace(req.ProcessKey),

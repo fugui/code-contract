@@ -13,9 +13,15 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
-// NotifyAttributionJobWorker 唤醒归因回补 Worker 处理新任务
+// NotifyAttributionJobWorker 唤醒进程默认依赖容器中的归因回补 Worker 处理新任务。
 func NotifyAttributionJobWorker() {
-	if w := GetGlobalAttributionJobWorker(); w != nil {
+	if w := DefaultServerDeps().AttributionJobWorker(); w != nil {
+		w.Notify()
+	}
+}
+
+func notifyAttributionJobWorker(c *gin.Context) {
+	if w := depsFromContext(c).AttributionJobWorker(); w != nil {
 		w.Notify()
 	}
 }

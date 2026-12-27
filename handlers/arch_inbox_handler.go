@@ -131,9 +131,9 @@ func ClaimArchServices(c *gin.Context) {
 		return
 	}
 
-	reloadDecoderRegistryForProductQuietly(productID)
+	reloadDecoderRegistryForProductQuietly(c, productID)
 	protodoc.InvalidateDocCacheForProduct(models.DB, productID)
-	NotifyAttributionJobWorker()
+	notifyAttributionJobWorker(c)
 
 	commonAudit.SetAuditContext(
 		c,
@@ -240,9 +240,9 @@ func ClaimMultiInstanceServices(c *gin.Context) {
 		return
 	}
 
-	reloadDecoderRegistryForProductQuietly(productID)
+	reloadDecoderRegistryForProductQuietly(c, productID)
 	protodoc.InvalidateDocCacheForProduct(models.DB, productID)
-	NotifyAttributionJobWorker()
+	notifyAttributionJobWorker(c)
 
 	contractID := uint64(0)
 	contractName := strings.TrimSpace(req.ProtoServiceName)
@@ -358,9 +358,9 @@ func SplitMultiImplServices(c *gin.Context) {
 		return
 	}
 
-	reloadDecoderRegistryForProductQuietly(productID)
+	reloadDecoderRegistryForProductQuietly(c, productID)
 	protodoc.InvalidateDocCacheForProduct(models.DB, productID)
-	NotifyAttributionJobWorker()
+	notifyAttributionJobWorker(c)
 
 	contractID := uint64(0)
 	contractName := ""
@@ -423,7 +423,7 @@ func UnclaimArchService(c *gin.Context) {
 		return
 	}
 
-	reloadDecoderRegistryForProductQuietly(productID)
+	reloadDecoderRegistryForProductQuietly(c, productID)
 	protodoc.InvalidateDocCacheForProduct(models.DB, productID)
 
 	commonAudit.SetAuditContext(

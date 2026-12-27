@@ -81,6 +81,49 @@ func TestArchitectureGuard_RBACAndRouteHygiene(t *testing.T) {
 		}
 	})
 
+	t.Run("AST_NoGlobalServerDepsBypassInHandlers", func(t *testing.T) {
+		forbidden := map[string]bool{
+			"GetHubManager":                 true,
+			"GetDecoderRegistry":            true,
+			"GetGlobalSSEBroker":            true,
+			"GetGlobalOrchestrator":         true,
+			"GetGlobalReplayScheduler":      true,
+			"GetGlobalAttributionJobWorker": true,
+			"GetGlobalSyncScheduler":        true,
+			"EnsureSyncScheduler":           true,
+			"GetDiscoveryService":           true,
+		}
+		files, err := filepath.Glob("*.go")
+		if err != nil {
+			t.Fatalf("glob *.go failed: %v", err)
+		}
+		fset := token.NewFileSet()
+		for _, path := range files {
+			if strings.HasSuffix(path, "_test.go") || path == "deps.go" {
+				continue
+			}
+			file, err := parser.ParseFile(fset, path, nil, 0)
+			if err != nil {
+				t.Fatalf("parse %s failed: %v", path, err)
+			}
+			ast.Inspect(file, func(n ast.Node) bool {
+				call, ok := n.(*ast.CallExpr)
+				if !ok {
+					return true
+				}
+				ident, ok := call.Fun.(*ast.Ident)
+				if !ok {
+					return true
+				}
+				if forbidden[ident.Name] {
+					pos := fset.Position(call.Pos())
+					t.Errorf("%s:%d must resolve %s via depsFromContext(c) instead of global accessor", path, pos.Line, ident.Name)
+				}
+				return true
+			})
+		}
+	})
+
 	t.Run("Routes_AdminGuards_QueryTokenReject_AndEnrollOpenToUsers", func(t *testing.T) {
 		origDB := models.DB
 		origCfg := config.AppConfig

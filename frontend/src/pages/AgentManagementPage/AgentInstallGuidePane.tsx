@@ -1,4 +1,5 @@
 import React, { useState } from 'react';
+import './AgentInstallGuidePane.css';
 
 export interface AgentInstallGuidePaneProps {
   onOpenRegisterModal: () => void;

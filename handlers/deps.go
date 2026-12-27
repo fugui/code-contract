@@ -170,7 +170,7 @@ func (d *ServerDeps) SetSyncScheduler(sched *gitclient.SyncScheduler) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	if sched != nil {
-		configureScheduledProgress(sched)
+		d.configureScheduledProgress(sched)
 	}
 	d.syncScheduler = sched
 }
@@ -192,7 +192,7 @@ func (d *ServerDeps) EnsureSyncScheduler(db *gorm.DB, reg *decoder.Registry, bro
 	defer d.mu.Unlock()
 	if d.syncScheduler == nil {
 		d.syncScheduler = gitclient.NewSyncScheduler(db, reg, MakeSSEEventBroadcaster(broker), d.resolvedCfg())
-		configureScheduledProgress(d.syncScheduler)
+		d.configureScheduledProgress(d.syncScheduler)
 	}
 	if broker != nil {
 		d.syncScheduler.SetJobBroadcaster(MakeSyncJobProgressBroadcaster(broker))

@@ -113,6 +113,15 @@ export function useTopologyLayouts(params: UseTopologyLayoutsParams) {
 
   const draftTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
+  const cancelPendingDraftTimer = useCallback(() => {
+    if (draftTimerRef.current) {
+      clearTimeout(draftTimerRef.current);
+      draftTimerRef.current = null;
+    }
+  }, []);
+
+  useEffect(() => cancelPendingDraftTimer, [cancelPendingDraftTimer, view, activeProductId]);
+
   const applyLoadedSnapshot = useCallback(
     (
       snapshot: {
@@ -357,9 +366,10 @@ export function useTopologyLayouts(params: UseTopologyLayoutsParams) {
   );
 
   const clearCurrentDraft = useCallback(() => {
+    cancelPendingDraftTimer();
     clearTopologyDraft(currentUserId, view, activeProductId);
     setHasUnsavedDraft(false);
-  }, [currentUserId, view, activeProductId]);
+  }, [cancelPendingDraftTimer, currentUserId, view, activeProductId]);
 
   const handleAutoRelayout = useCallback(() => {
     setSavedPositions((prev) => {

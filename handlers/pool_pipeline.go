@@ -191,7 +191,7 @@ func handlePoolPipeline(c *gin.Context, db *gorm.DB, pid, vid uint, path, action
 		ReconcileRunID: p.ReconcileRunID,
 		PublishRunID:   runID,
 	}
-	req.Progress = poolProgress(GetGlobalSSEBroker(), pid, v.ID)
+	req.Progress = poolProgress(depsFromContext(c).SSEBroker(), pid, v.ID)
 	async := !p.WaitSync && (action == "COLLECT" || action == "RUN" || action == "RECONCILE")
 	res, err := submitPoolRun(c.Request.Context(), models.DB, config.AppConfig.Storage, req, async)
 	if err != nil {

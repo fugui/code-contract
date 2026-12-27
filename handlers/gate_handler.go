@@ -309,7 +309,7 @@ func EvaluateGate(c *gin.Context) {
 		return
 	}
 
-	sched := GetGlobalReplayScheduler()
+	sched := depsFromContext(c).ReplayScheduler()
 	if selected.ID != 0 && sched != nil {
 		sched, err = sched.ForGate(c.Request.Context(), &agent, selected)
 		if err != nil {

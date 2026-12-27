@@ -87,8 +87,8 @@ type MRCheckRunDetailDTO struct {
 	DuplicateGroups []models.DuplicateGroupDTO `json:"duplicate_groups"`
 }
 
-func ensureDecoderRegistry(db *gorm.DB) *decoder.Registry {
-	reg, err := GetDecoderRegistry()
+func ensureDecoderRegistry(c *gin.Context, db *gorm.DB) *decoder.Registry {
+	reg, err := depsFromContext(c).DecoderRegistry()
 	if err != nil {
 		log.Printf("[mr-gate] 获取全局 ProtoRegistry 异常，尝试按当前 DB 重建: %v", err)
 	}
@@ -110,7 +110,7 @@ func ensureDecoderRegistry(db *gorm.DB) *decoder.Registry {
 // POST /api/webhooks/git-mr/:repoId 与兼容路由 POST /api/webhooks/git-mr
 func HandleGitMRWebhook(c *gin.Context) {
 	db := poolDB(c)
-	reg := ensureDecoderRegistry(db)
+	reg := ensureDecoderRegistry(c, db)
 	// 机器高频 Webhook 豁免通用操作审计表刷屏
 	commonAudit.Skip(c)
 
@@ -267,7 +267,7 @@ func GetMRCheckRunDetail(c *gin.Context) {
 // 强制红线：compile_passed == false 时返回 409 ERR_MR_OVERRIDE_FORBIDDEN_COMPILE_FAILED，成功豁免时记录 P1 级操作审计！
 func OverrideMRCheckRun(c *gin.Context) {
 	db := poolDB(c)
-	reg := ensureDecoderRegistry(db)
+	reg := ensureDecoderRegistry(c, db)
 	id, err := strconv.ParseUint(c.Param("id"), 10, 64)
 	if err != nil || id == 0 {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "无效的检查记录 ID"})
@@ -312,7 +312,7 @@ func OverrideMRCheckRun(c *gin.Context) {
 		return
 	}
 
-	runner := gitclient.NewMRGateRunner(db, reg, GetGlobalSSEBroker())
+	runner := gitclient.NewMRGateRunner(db, reg, depsFromContext(c).SSEBroker())
 	updatedRun, beforeRun, overrideErr := runner.ApplyAdminOverride(c.Request.Context(), id, operatorID, operatorName, reason)
 	if overrideErr != nil {
 		switch {
@@ -367,7 +367,7 @@ func OverrideMRCheckRun(c *gin.Context) {
 // RerunMRCheckRun 管理员手动重跑 MR 四合一质量门禁 (POST /api/mr-check-runs/:id/rerun, AdminOnly)
 func RerunMRCheckRun(c *gin.Context) {
 	db := poolDB(c)
-	reg := ensureDecoderRegistry(db)
+	reg := ensureDecoderRegistry(c, db)
 	id, err := strconv.ParseUint(c.Param("id"), 10, 64)
 	if err != nil || id == 0 {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "无效的检查记录 ID"})
@@ -384,7 +384,7 @@ func RerunMRCheckRun(c *gin.Context) {
 		return
 	}
 
-	runner := gitclient.NewMRGateRunner(db, reg, GetGlobalSSEBroker())
+	runner := gitclient.NewMRGateRunner(db, reg, depsFromContext(c).SSEBroker())
 	updatedRun, rerunErr := runner.ExecuteCheckRun(c.Request.Context(), id, nil, true)
 	if rerunErr != nil {
 		if errors.Is(rerunErr, models.ErrVersionConflict) {

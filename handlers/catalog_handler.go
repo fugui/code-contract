@@ -74,9 +74,10 @@ func CorrelateCatalogServicesHandler(c *gin.Context) {
 		return
 	}
 
+	deps := depsFromContext(c)
 	afterPoolCommit(c, func() {
 		if res.Reloaded {
-			if reg, rErr := GetDecoderRegistry(); rErr == nil && reg != nil {
+			if reg, rErr := deps.DecoderRegistry(); rErr == nil && reg != nil {
 				_ = reg.ReloadProduct(productID)
 			}
 		}
@@ -147,8 +148,9 @@ func ConfirmCatalogServiceProtoHandler(c *gin.Context) {
 		return
 	}
 
+	deps := depsFromContext(c)
 	afterPoolCommit(c, func() {
-		if reg, rErr := GetDecoderRegistry(); rErr == nil && reg != nil {
+		if reg, rErr := deps.DecoderRegistry(); rErr == nil && reg != nil {
 			_ = reg.ReloadProduct(productID)
 		}
 		protodoc.InvalidateDocCacheForProduct(models.DB, productID)

@@ -1,5 +1,6 @@
 import React from 'react';
 import './AgentManagementPage.css';
+import './AgentInstallGuidePane.css';
 import { BookOpen, Plus } from 'lucide-react';
 import type { Agent, AgentEnvDriftEvent, AgentEnvironment, Process } from '../../types';
 import { useModuleNavigate } from '../../hooks/useModulePath';

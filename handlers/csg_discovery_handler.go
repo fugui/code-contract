@@ -208,7 +208,7 @@ func ListAgentEnvironments(c *gin.Context) {
 	warning := ""
 	var liveReport *agentproto.CSGTopologyReport
 	if agent.Status == models.AgentStatusOnline && agent.Endpoint != "" {
-		rep, liveErr := GetHubManager().FetchAgentCSGTopology(c.Request.Context(), id, "", userID, isAdmin)
+		rep, liveErr := depsFromContext(c).HubManager().FetchAgentCSGTopology(c.Request.Context(), id, "", userID, isAdmin)
 		if liveErr == nil && rep != nil {
 			liveReachable = true
 			liveReport = rep
@@ -621,7 +621,7 @@ func GetAgentCSGTopology(c *gin.Context) {
 	}
 
 	csgAddr := strings.TrimSpace(c.Query("csg_addr"))
-	live, err := GetHubManager().FetchAgentCSGTopology(c.Request.Context(), id, csgAddr, userID, isAdmin)
+	live, err := depsFromContext(c).HubManager().FetchAgentCSGTopology(c.Request.Context(), id, csgAddr, userID, isAdmin)
 	if err != nil {
 		switch {
 		case errors.Is(err, hub.ErrAgentNotFound):

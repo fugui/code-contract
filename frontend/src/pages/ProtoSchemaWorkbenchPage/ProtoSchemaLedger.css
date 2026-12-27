@@ -101,9 +101,7 @@
   padding: 0 2px;
 }
 
-.code-ml-xs {
-  margin-left: 0.25rem;
-}
+/* .code-ml-xs 共享工具类位于 frontend/src/styles/shared-primitives.css */
 
 /* ── M7 消息体字段字典树与 Diff 忽略控件样式 ── */
 .code-diff-ignore-toggle {

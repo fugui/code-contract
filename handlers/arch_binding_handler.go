@@ -287,9 +287,14 @@ func ConfirmBindingRecommendations(c *gin.Context) {
 		return
 	}
 	if res.ConfirmedClaimCount > 0 {
+		deps := depsFromContext(c)
 		afterPoolCommit(c, func() {
-			reloadDecoderRegistryForProductQuietly(productID)
-			NotifyAttributionJobWorker()
+			if reg := deps.PeekDecoderRegistry(); reg != nil {
+				_ = reg.ReloadProduct(productID)
+			}
+			if w := deps.AttributionJobWorker(); w != nil {
+				w.Notify()
+			}
 		})
 	}
 	recordAudit(c, "create", commonModels.AuditLevelP2,

@@ -19,9 +19,9 @@ import (
 	"gorm.io/gorm/clause"
 )
 
-func configureScheduledProgress(s *gitclient.SyncScheduler) {
+func (d *ServerDeps) configureScheduledProgress(s *gitclient.SyncScheduler) {
 	s.SetVersionProgress(func(pid, vid uint) func(gitclient.VersionRunResult) {
-		return poolProgress(GetGlobalSSEBroker(), pid, vid)
+		return poolProgress(d.SSEBroker(), pid, vid)
 	})
 }
 
@@ -44,8 +44,9 @@ func webhookTargets(c *gin.Context, repo *models.GitRepo, kind, name string, gat
 }
 
 func scheduleTargets(c *gin.Context, targets []gitclient.VersionTarget, source string) error {
-	reg, _ := GetDecoderRegistry()
-	sched := EnsureSyncScheduler(models.DB, reg, GetGlobalSSEBroker())
+	deps := depsFromContext(c)
+	reg, _ := deps.DecoderRegistry()
+	sched := deps.EnsureSyncScheduler(models.DB, reg, deps.SSEBroker())
 	delay := 250 * time.Millisecond
 	if source == models.PipelineTriggerMRMerge && config.AppConfig.ProtoPipeline.MRMergeDebounceSec > 0 {
 		delay = time.Duration(config.AppConfig.ProtoPipeline.MRMergeDebounceSec) * time.Second
@@ -133,11 +134,11 @@ func withMRPool(ctx context.Context, db *gorm.DB, target gitclient.VersionTarget
 }
 
 // 异步执行在登记事务提交后重新进入原池，不能把请求事务交给后台任务。
-func executeMRAsync(db *gorm.DB, t gitclient.VersionTarget, id uint64, p *unifiedMRWebhook, reg *decoder.Registry) {
+func executeMRAsync(db *gorm.DB, t gitclient.VersionTarget, id uint64, p *unifiedMRWebhook, reg *decoder.Registry, broker *SSEBroker) {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
 	err := withMRPool(ctx, db, t, func(tx *gorm.DB) error {
-		_, err := gitclient.NewMRGateRunner(tx, reg, GetGlobalSSEBroker()).ExecuteCheckRun(ctx, id, p.PatchFiles, false)
+		_, err := gitclient.NewMRGateRunner(tx, reg, broker).ExecuteCheckRun(ctx, id, p.PatchFiles, false)
 		return err
 	})
 	if err != nil {
@@ -161,6 +162,7 @@ func handleVersionMR(c *gin.Context, source *models.GitRepo, p *unifiedMRWebhook
 	}
 	db := models.DB
 	ctx := c.Request.Context()
+	broker := depsFromContext(c).SSEBroker()
 	pools := []mrPoolResult{}
 	runs := []MRCheckRunDTO{}
 	ids := []uint64{}
@@ -187,7 +189,7 @@ func handleVersionMR(c *gin.Context, source *models.GitRepo, p *unifiedMRWebhook
 			if err != nil {
 				return err
 			}
-			runner := gitclient.NewMRGateRunner(tx, reg, GetGlobalSSEBroker())
+			runner := gitclient.NewMRGateRunner(tx, reg, broker)
 			for _, b := range matched {
 				run, exists, err := runner.CreateOrGetCheckRun(ctx, p.input(&repo, &b))
 				if err != nil {
@@ -218,7 +220,7 @@ func handleVersionMR(c *gin.Context, source *models.GitRepo, p *unifiedMRWebhook
 			ids = append(ids, result.CheckIDs...)
 			runs = append(runs, checked...)
 			for _, id := range queued {
-				go executeMRAsync(db, target, id, p, reg)
+				go executeMRAsync(db, target, id, p, reg, broker)
 			}
 		}
 		pools = append(pools, result)

@@ -337,7 +337,7 @@
   gap: 0.4rem;
 }
 
-.code-legend-dot {
+.code-waterfall-legend .code-legend-dot {
   width: 8px;
   height: 8px;
   border-radius: 50%;
@@ -497,34 +497,7 @@
   gap: 1rem;
 }
 
-.code-anatomy-card {
-  background: var(--color-bg-surface);
-  border: 1px solid var(--color-border-primary);
-  border-radius: var(--radius-lg);
-  padding: 1rem 1.25rem;
-  display: flex;
-  flex-direction: column;
-  gap: 0.75rem;
-}
-
-.code-anatomy-card__header {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 1rem;
-}
-
-.code-anatomy-card__title {
-  font-size: 0.95rem;
-  font-weight: 700;
-  color: var(--color-text-primary);
-}
-
-.code-anatomy-card__tags {
-  display: flex;
-  align-items: center;
-  gap: 0.4rem;
-}
+/* .code-anatomy-card* / .code-meta-* / .code-font-mono 共享原语位于 frontend/src/styles/shared-primitives.css */
 
 .code-bitmap-bar {
   display: grid;
@@ -570,32 +543,6 @@
   font-size: 0.7rem;
   color: var(--color-primary);
   margin-top: 0.25rem;
-}
-
-.code-meta-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
-  gap: 0.75rem 1rem;
-}
-
-.code-meta-item {
-  display: flex;
-  align-items: center;
-  gap: 0.4rem;
-  font-size: 0.825rem;
-}
-
-.code-meta-label {
-  color: var(--color-text-muted);
-}
-
-.code-meta-val {
-  color: var(--color-text-primary);
-  font-weight: 500;
-}
-
-.code-font-mono {
-  font-family: var(--font-family-mono);
 }
 
 .code-timing-box {

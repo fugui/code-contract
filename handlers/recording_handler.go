@@ -25,7 +25,7 @@ import (
 
 // ListRecordingSessions 分页检索录制批次 (GET /api/recording-sessions)
 func ListRecordingSessions(c *gin.Context) {
-	orch := GetGlobalOrchestrator()
+	orch := depsFromContext(c).Orchestrator()
 	if orch == nil {
 		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "录制编排器未就绪"})
 		return
@@ -72,7 +72,7 @@ func ListRecordingSessions(c *gin.Context) {
 
 // GetRecordingSession 查询单条录制批次详情 (GET /api/recording-sessions/:id)
 func GetRecordingSession(c *gin.Context) {
-	orch := GetGlobalOrchestrator()
+	orch := depsFromContext(c).Orchestrator()
 	if orch == nil {
 		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "录制编排器未就绪"})
 		return
@@ -110,7 +110,7 @@ func GetRecordingSession(c *gin.Context) {
 
 // StartRecordingSession 启动协同录制批次 (POST /api/recording-sessions)
 func StartRecordingSession(c *gin.Context) {
-	orch := GetGlobalOrchestrator()
+	orch := depsFromContext(c).Orchestrator()
 	if orch == nil {
 		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "录制编排器未就绪"})
 		return
@@ -181,7 +181,7 @@ func StartRecordingSession(c *gin.Context) {
 	)
 
 	// 广播生命周期事件
-	if broker := GetGlobalSSEBroker(); broker != nil {
+	if broker := depsFromContext(c).SSEBroker(); broker != nil {
 		broker.BroadcastSessionLifecycleForProduct(productID, session.ID, gin.H{
 			"session_id": session.ID,
 			"status":     session.Status,
@@ -198,7 +198,7 @@ func StopRecordingSession(c *gin.Context) { changeRecording(c, false) }
 func RemoveProcessFromSession(c *gin.Context) { changeRecording(c, true) }
 
 func changeRecording(c *gin.Context, remove bool) {
-	orch := GetGlobalOrchestrator()
+	orch := depsFromContext(c).Orchestrator()
 	if orch == nil {
 		c.JSON(503, gin.H{"error": "录制编排器未就绪"})
 		return
@@ -333,7 +333,7 @@ func changeRecording(c *gin.Context, remove bool) {
 			log.Printf("录制 #%d 站内通知投递失败 %v", id, notifyErr)
 		}
 	}
-	if broker := GetGlobalSSEBroker(); broker != nil {
+	if broker := depsFromContext(c).SSEBroker(); broker != nil {
 		event := "SESSION_STOPPED"
 		if session.Status == models.SessionStatusRecording {
 			event = "PROCESS_REMOVED"
@@ -349,7 +349,7 @@ func changeRecording(c *gin.Context, remove bool) {
 
 // PublishRecordingSession 将本人合格的 PRIVATE 录制批次发布为团队 SHARED 素材 (PATCH /api/recording-sessions/:id/publish)
 func PublishRecordingSession(c *gin.Context) {
-	orch := GetGlobalOrchestrator()
+	orch := depsFromContext(c).Orchestrator()
 	if orch == nil {
 		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "录制编排器未就绪"})
 		return
@@ -403,7 +403,7 @@ func PublishRecordingSession(c *gin.Context) {
 
 // DeleteRecordingSession 删除录制批次 (DELETE /api/recording-sessions/:id)
 func DeleteRecordingSession(c *gin.Context) {
-	orch := GetGlobalOrchestrator()
+	orch := depsFromContext(c).Orchestrator()
 	if orch == nil {
 		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "录制编排器未就绪"})
 		return
@@ -508,7 +508,7 @@ func GetConsistencyReport(c *gin.Context) {
 }
 
 func PreviewRecordingEvents(c *gin.Context) {
-	o := GetGlobalOrchestrator()
+	o := depsFromContext(c).Orchestrator()
 	if o == nil {
 		c.JSON(503, gin.H{"error": "录制编排器未就绪"})
 		return

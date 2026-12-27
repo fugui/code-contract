@@ -5,6 +5,7 @@ import type {
   ProtoSchemaLedgerItemDTO,
   ProtoSchemaSummaryDTO,
 } from '../../types';
+import './ProtoSchemaLedger.css';
 
 export interface SchemaAssetInspectContentProps {
   schema: ProtoSchemaLedgerItemDTO;

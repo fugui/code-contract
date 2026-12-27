@@ -1,4 +1,5 @@
 @import '@code/common/src/styles/theme.css';
+@import './styles/shared-primitives.css';
 
 /* ==========================================================================
    Code-Template 模块专属样式（严格遵循 Flat BEM 命名与 --color-* 语义 Token 规范）
@@ -1363,18 +1364,6 @@ body {
     max-height: 380px;
     border-right: none;
     border-bottom: 1px solid var(--color-border-primary);
-  }
-
-  .code-agent-layout {
-    grid-template-columns: 1fr;
-    grid-template-rows: auto;
-    height: auto;
-  }
-
-  .code-agent-list-pane,
-  .code-agent-detail-pane {
-    height: auto;
-    overflow: visible;
   }
 }
 

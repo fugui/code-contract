@@ -99,4 +99,35 @@ describe('FullHeightLayoutContract', () => {
     expect(sourcesHtml).toContain('pgit-split-shell');
     expect(sourcesHtml).toContain('pdoc-card pdoc-card--full-state');
   });
+
+  it('preserves AgentManagementPage styles, post-base AgentInstallGuidePane media queries, and shared CSS primitives', () => {
+    const indexCss = fs.readFileSync(path.join(FRONTEND_SRC, 'index.css'), 'utf-8');
+    expect(indexCss).toContain("@import './styles/shared-primitives.css';");
+
+    const sharedCss = fs.readFileSync(path.join(FRONTEND_SRC, 'styles/shared-primitives.css'), 'utf-8');
+    expect(sharedCss).toContain('.code-font-mono');
+    expect(sharedCss).toContain('.code-anatomy-card');
+    expect(sharedCss).toContain('.code-meta-grid');
+    expect(sharedCss).toContain('.code-ml-xs');
+    expect(sharedCss).toContain('.code-type-selector-tabs');
+
+    const agentCss = fs.readFileSync(
+      path.join(FRONTEND_SRC, 'pages/AgentManagementPage/AgentManagementPage.css'),
+      'utf-8'
+    );
+    expect(agentCss).toContain('.agent-scope-tabs');
+    expect(agentCss).toContain('.agent-split-layout');
+    expect(agentCss).toContain('.agent-onboarding-empty');
+    expect(agentCss).toContain('.agent-probe-pill');
+    expect(agentCss).toContain('@media (max-width: 1080px)');
+
+    const guideCss = fs.readFileSync(
+      path.join(FRONTEND_SRC, 'pages/AgentManagementPage/AgentInstallGuidePane.css'),
+      'utf-8'
+    );
+    const agentLayoutPos = guideCss.indexOf('.code-agent-layout {');
+    const guideMedia1024Pos = guideCss.lastIndexOf('@media (max-width: 1024px)');
+    expect(agentLayoutPos).toBeGreaterThan(-1);
+    expect(guideMedia1024Pos).toBeGreaterThan(agentLayoutPos);
+  });
 });

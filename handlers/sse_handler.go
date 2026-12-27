@@ -409,7 +409,7 @@ func writeAndFlushSSE(c *gin.Context, rc *http.ResponseController, payload strin
 
 // HandleEventsSSE SSE 实时事件流入口 (GET /api/events)
 func HandleEventsSSE(c *gin.Context) {
-	broker := GetGlobalSSEBroker()
+	broker := depsFromContext(c).SSEBroker()
 	if broker == nil {
 		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "SSE Broker 未就绪"})
 		return

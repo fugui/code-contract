@@ -164,7 +164,7 @@ func CreateInfraMockFixture(c *gin.Context) {
 			return
 		}
 		statusCode = req.StatusCode
-		reg, _ := GetDecoderRegistry()
+		reg, _ := depsFromContext(c).DecoderRegistry()
 		var bErr error
 		normJSON, reqPkt, rspPkt, bErr = buildInfraMockPackets(productID, svcName, opName, statusCode, req.RspPayloadJSON, reg)
 		if bErr != nil {
@@ -270,7 +270,7 @@ func UpdateInfraMockFixture(c *gin.Context) {
 	}
 
 	if needRebuild {
-		reg, _ := GetDecoderRegistry()
+		reg, _ := depsFromContext(c).DecoderRegistry()
 		normJSON, reqPkt, rspPkt, bErr := buildInfraMockPackets(productID, fixture.ServiceName, fixture.Operation, nextStatus, nextPayload, reg)
 		if bErr != nil {
 			c.JSON(http.StatusBadRequest, gin.H{"error": bErr.Error()})

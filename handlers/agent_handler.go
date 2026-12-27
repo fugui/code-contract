@@ -179,7 +179,7 @@ func RegisterAgent(c *gin.Context) {
 	}
 	req.ProductID = GetProductID(c)
 
-	mgr := GetHubManager()
+	mgr := depsFromContext(c).HubManager()
 	agent, err := mgr.RegisterAgent(c.Request.Context(), req, uc.UserID, isAdmin)
 	if err != nil {
 		if errors.Is(err, hub.ErrAgentForbidden) {
@@ -229,7 +229,7 @@ func UpdateAgent(c *gin.Context) {
 		return
 	}
 
-	mgr := GetHubManager()
+	mgr := depsFromContext(c).HubManager()
 	updated, err := mgr.UpdateAgent(c.Request.Context(), id, req, uc.UserID, isAdmin)
 	if err != nil {
 		if errors.Is(err, models.ErrInvalidVersion) || errors.Is(err, models.ErrVersionConflict) || errors.Is(err, gorm.ErrRecordNotFound) {
@@ -279,7 +279,7 @@ func DeleteAgent(c *gin.Context) {
 		return
 	}
 
-	mgr := GetHubManager()
+	mgr := depsFromContext(c).HubManager()
 	err = mgr.DeleteAgent(c.Request.Context(), id, uc.UserID, isAdmin)
 	if err != nil {
 		if errors.Is(err, hub.ErrAgentNotFound) {
@@ -316,7 +316,7 @@ func HandshakeAgent(c *gin.Context) {
 		return
 	}
 
-	mgr := GetHubManager()
+	mgr := depsFromContext(c).HubManager()
 	resp, err := mgr.HandshakeAgent(c.Request.Context(), id, uc.UserID, isAdmin)
 	if err != nil {
 		if errors.Is(err, hub.ErrAgentNotFound) {
@@ -353,7 +353,7 @@ func DiscoverAgentProcesses(c *gin.Context) {
 		return
 	}
 
-	mgr := GetHubManager()
+	mgr := depsFromContext(c).HubManager()
 	items, err := mgr.DiscoverProcesses(c.Request.Context(), id, uc.UserID, isAdmin)
 	if err != nil {
 		if errors.Is(err, hub.ErrAgentNotFound) {
@@ -654,8 +654,9 @@ func BatchUpdateProcessMounts(c *gin.Context) {
 	}
 
 	// 触发 Single-Flight 预挂载对账
+	hubMgr := depsFromContext(c).HubManager()
 	go func(aid uint64) {
-		_, _ = GetHubManager().AutoRearmAgent(context.Background(), aid)
+		_, _ = hubMgr.AutoRearmAgent(context.Background(), aid)
 	}(id)
 
 	var updatedProcs []models.Process
@@ -734,8 +735,9 @@ func DisarmAllProbes(c *gin.Context) {
 	}
 
 	// 触发对账自愈 (下发空待命规格，让 Agent 用户态与内核探针平滑释放)
+	hubMgr := depsFromContext(c).HubManager()
 	go func(aid uint64) {
-		_, _ = GetHubManager().AutoRearmAgent(context.Background(), aid)
+		_, _ = hubMgr.AutoRearmAgent(context.Background(), aid)
 	}(id)
 
 	_ = models.DB.First(&agent, id).Error
@@ -822,8 +824,9 @@ func ArmAllProbes(c *gin.Context) {
 	}
 
 	// 触发对账自愈
+	hubMgr := depsFromContext(c).HubManager()
 	go func(aid uint64) {
-		_, _ = GetHubManager().RearmAgentProbes(context.Background(), aid)
+		_, _ = hubMgr.RearmAgentProbes(context.Background(), aid)
 	}(id)
 
 	_ = models.DB.First(&agent, id).Error
@@ -868,7 +871,7 @@ func RearmAgentProbes(c *gin.Context) {
 	beforeAgent := agent
 
 	// 强制清空退避并立即对账
-	mgr := GetHubManager()
+	mgr := depsFromContext(c).HubManager()
 	diagResp, rearmErr := mgr.RearmAgentProbes(c.Request.Context(), agent.ID)
 
 	// 刷新查询最新进程列表
@@ -962,7 +965,7 @@ func GetAgentEventChannelStatus(c *gin.Context) {
 		userID = uc.UserID
 	}
 
-	status, err := GetHubManager().GetAgentEventChannelStatus(c.Request.Context(), agentID, userID, isAdmin)
+	status, err := depsFromContext(c).HubManager().GetAgentEventChannelStatus(c.Request.Context(), agentID, userID, isAdmin)
 	if err != nil {
 		if errors.Is(err, hub.ErrAgentForbidden) {
 			c.JSON(http.StatusForbidden, gin.H{"error": err.Error()})

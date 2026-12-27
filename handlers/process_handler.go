@@ -482,8 +482,9 @@ func DisarmProcessProbe(c *gin.Context) {
 
 	// 推进 Agent MountsRevision 并触发对账
 	_ = models.DB.Model(&models.Agent{}).Where("id = ?", proc.AgentID).Update("mounts_revision", gorm.Expr("mounts_revision + 1")).Error
+	hubMgr := depsFromContext(c).HubManager()
 	go func(aid uint64) {
-		_, _ = GetHubManager().AutoRearmAgent(context.Background(), aid)
+		_, _ = hubMgr.AutoRearmAgent(context.Background(), aid)
 	}(proc.AgentID)
 
 	proc.FillFromArchProcess()
@@ -537,8 +538,9 @@ func ArmProcessProbe(c *gin.Context) {
 
 	// 推进 Agent MountsRevision 并清除退避触发对账自愈
 	_ = models.DB.Model(&models.Agent{}).Where("id = ?", proc.AgentID).Update("mounts_revision", gorm.Expr("mounts_revision + 1")).Error
+	hubMgr := depsFromContext(c).HubManager()
 	go func(aid uint64) {
-		_, _ = GetHubManager().RearmAgentProbes(context.Background(), aid)
+		_, _ = hubMgr.RearmAgentProbes(context.Background(), aid)
 	}(proc.AgentID)
 
 	proc.FillFromArchProcess()

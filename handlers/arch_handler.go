@@ -92,16 +92,8 @@ type AttachExclusiveContractReq struct {
 	ConvertDependentsToDispatch bool       `json:"convert_dependents_to_dispatch"`
 }
 
-func reloadDecoderRegistryQuietly() {
-	reg := DefaultServerDeps().PeekDecoderRegistry()
-	if reg == nil {
-		return
-	}
-	_ = reg.Reload()
-}
-
-func reloadDecoderRegistryForProductQuietly(productID uint) {
-	reg := DefaultServerDeps().PeekDecoderRegistry()
+func reloadDecoderRegistryForProductQuietly(c *gin.Context, productID uint) {
+	reg := depsFromContext(c).PeekDecoderRegistry()
 	if reg == nil {
 		return
 	}
@@ -801,7 +793,7 @@ func CreateModuleService(c *gin.Context) {
 		return
 	}
 
-	reloadDecoderRegistryForProductQuietly(productID)
+	reloadDecoderRegistryForProductQuietly(c, productID)
 	protodoc.InvalidateDocCacheForProduct(models.DB, productID)
 	recordAudit(c, "create", commonModels.AuditLevelP2, fmt.Sprintf("创建供给服务契约 [%s]", item.ServiceName), "module_service", item.ID, item.ServiceName, nil, item)
 	c.JSON(http.StatusCreated, item)
@@ -905,7 +897,7 @@ func UpdateModuleService(c *gin.Context) {
 		return
 	}
 
-	reloadDecoderRegistryForProductQuietly(productID)
+	reloadDecoderRegistryForProductQuietly(c, productID)
 	protodoc.InvalidateDocCacheForProduct(models.DB, productID)
 	recordAudit(c, "update", commonModels.AuditLevelP2, fmt.Sprintf("更新供给服务契约 [%s]", after.ServiceName), "module_service", after.ID, after.ServiceName, before, after)
 	c.JSON(http.StatusOK, after)
@@ -944,7 +936,7 @@ func DeleteModuleService(c *gin.Context) {
 		return
 	}
 
-	reloadDecoderRegistryForProductQuietly(productID)
+	reloadDecoderRegistryForProductQuietly(c, productID)
 	protodoc.InvalidateDocCacheForProduct(models.DB, productID)
 	recordAudit(c, "delete", commonModels.AuditLevelP1, fmt.Sprintf("删除供给服务契约 [%s]", deleted.ServiceName), "module_service", deleted.ID, deleted.ServiceName, deleted, nil)
 	c.JSON(http.StatusOK, gin.H{"message": "供给服务契约已删除"})
@@ -1185,7 +1177,7 @@ func CreateServiceContract(c *gin.Context) {
 		return
 	}
 
-	reloadDecoderRegistryForProductQuietly(productID)
+	reloadDecoderRegistryForProductQuietly(c, productID)
 	protodoc.InvalidateDocCacheForProduct(models.DB, productID)
 	recordAudit(c, "create", commonModels.AuditLevelP2, fmt.Sprintf("创建多实现服务契约 [%s]", contract.ServiceName), "service_contract", contract.ID, contract.ServiceName, nil, contract)
 	c.JSON(http.StatusCreated, contract)
@@ -1221,7 +1213,7 @@ func UpdateServiceContract(c *gin.Context) {
 		return
 	}
 
-	reloadDecoderRegistryForProductQuietly(productID)
+	reloadDecoderRegistryForProductQuietly(c, productID)
 	protodoc.InvalidateDocCacheForProduct(models.DB, productID)
 	recordAudit(c, "update", commonModels.AuditLevelP2, fmt.Sprintf("更新多实现服务契约 [%s]", after.ServiceName), "service_contract", after.ID, after.ServiceName, before, after)
 	c.JSON(http.StatusOK, after)
@@ -1250,7 +1242,7 @@ func DeleteServiceContract(c *gin.Context) {
 		return
 	}
 
-	reloadDecoderRegistryForProductQuietly(productID)
+	reloadDecoderRegistryForProductQuietly(c, productID)
 	protodoc.InvalidateDocCacheForProduct(models.DB, productID)
 	recordAudit(c, "delete", commonModels.AuditLevelP1, fmt.Sprintf("删除多实现服务契约 [%s]", deleted.ServiceName), "service_contract", deleted.ID, deleted.ServiceName, deleted, nil)
 	c.JSON(http.StatusOK, gin.H{"message": "服务契约已删除"})
@@ -1318,7 +1310,7 @@ func ConvertExclusiveToMultiImplContract(c *gin.Context) {
 		return
 	}
 
-	reloadDecoderRegistryForProductQuietly(productID)
+	reloadDecoderRegistryForProductQuietly(c, productID)
 	protodoc.InvalidateDocCacheForProduct(models.DB, productID)
 	recordAudit(c, "create", commonModels.AuditLevelP1, fmt.Sprintf("独占服务升级为多实现契约 [%s]", contract.ServiceName), "service_contract", contract.ID, contract.ServiceName, nil, contract)
 	c.JSON(http.StatusOK, gin.H{
@@ -1382,7 +1374,7 @@ func AttachExclusiveToMultiImplContract(c *gin.Context) {
 		return
 	}
 
-	reloadDecoderRegistryForProductQuietly(productID)
+	reloadDecoderRegistryForProductQuietly(c, productID)
 	protodoc.InvalidateDocCacheForProduct(models.DB, productID)
 	recordAudit(c, "update", commonModels.AuditLevelP1, fmt.Sprintf("独占服务 [%s] 归入多实现契约 [%s]", svc.ServiceName, contract.ServiceName), "service_contract", contract.ID, contract.ServiceName, nil, svc)
 	c.JSON(http.StatusOK, gin.H{

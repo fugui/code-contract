@@ -1,6 +1,7 @@
 import React from 'react';
 import { Pagination } from '@code/common';
 import type { ProtoCategory, ProtoSchemaLedgerItemDTO, ProtoSourceType } from '../../types';
+import './ProtoSchemaLedger.css';
 
 const SOURCE_TYPE_META: Record<ProtoSourceType, { label: string; tone: string }> = {
   UPLOAD_PB: { label: '📦 归档上传 (.pb)', tone: 'var(--color-text-secondary)' },

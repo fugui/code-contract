@@ -22,7 +22,7 @@ import (
 
 // ListReplayTasks 分页检索重放任务 (GET /api/replay-tasks)
 func ListReplayTasks(c *gin.Context) {
-	sched := GetGlobalReplayScheduler()
+	sched := depsFromContext(c).ReplayScheduler()
 	if sched == nil {
 		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "重放调度器未就绪"})
 		return
@@ -65,7 +65,7 @@ func ListReplayTasks(c *gin.Context) {
 
 // GetReplayTask 获取单条重放任务详情 (GET /api/replay-tasks/:id)
 func GetReplayTask(c *gin.Context) {
-	sched := GetGlobalReplayScheduler()
+	sched := depsFromContext(c).ReplayScheduler()
 	if sched == nil {
 		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "重放调度器未就绪"})
 		return
@@ -123,7 +123,7 @@ func replayVersionError(c *gin.Context, err error) bool {
 
 // CreateReplayTask 创建并下发重放任务 (POST /api/replay-tasks)
 func CreateReplayTask(c *gin.Context) {
-	sched := GetGlobalReplayScheduler()
+	sched := depsFromContext(c).ReplayScheduler()
 	if sched == nil {
 		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "重放调度器未就绪"})
 		return
@@ -251,7 +251,7 @@ func CreateReplayTask(c *gin.Context) {
 
 // CancelReplayTask 取消正在执行的重放任务 (POST /api/replay-tasks/:id/cancel)
 func CancelReplayTask(c *gin.Context) {
-	sched := GetGlobalReplayScheduler()
+	sched := depsFromContext(c).ReplayScheduler()
 	if sched == nil {
 		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "重放调度器未就绪"})
 		return
@@ -311,7 +311,7 @@ func CancelReplayTask(c *gin.Context) {
 
 // ListReplayItems 分页检索重放条目 (GET /api/replay-tasks/:id/items)
 func ListReplayItems(c *gin.Context) {
-	sched := GetGlobalReplayScheduler()
+	sched := depsFromContext(c).ReplayScheduler()
 	if sched == nil {
 		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "重放调度器未就绪"})
 		return
@@ -376,7 +376,7 @@ type ReplayItemDetailResponse struct {
 
 // GetReplayItemDetail 查询单条重放结果的基线与实际报文四段解剖 (GET /api/replay-tasks/:id/items/:itemId)
 func GetReplayItemDetail(c *gin.Context) {
-	sched := GetGlobalReplayScheduler()
+	sched := depsFromContext(c).ReplayScheduler()
 	if sched == nil {
 		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "重放调度器未就绪"})
 		return
@@ -486,7 +486,7 @@ func GetReplayItemDetail(c *gin.Context) {
 
 // RediffReplayTask 离线重算双层回归 Diff (POST /api/replay-tasks/:id/rediff)
 func RediffReplayTask(c *gin.Context) {
-	sched := GetGlobalReplayScheduler()
+	sched := depsFromContext(c).ReplayScheduler()
 	if sched == nil {
 		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "重放调度器未就绪"})
 		return
@@ -559,7 +559,7 @@ func RediffReplayTask(c *gin.Context) {
 
 // PreflightReplayTask 回放前精准风险预检 (GET /api/replay-tasks/preflight)
 func PreflightReplayTask(c *gin.Context) {
-	sched := GetGlobalReplayScheduler()
+	sched := depsFromContext(c).ReplayScheduler()
 	if sched == nil {
 		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "重放调度器未就绪"})
 		return

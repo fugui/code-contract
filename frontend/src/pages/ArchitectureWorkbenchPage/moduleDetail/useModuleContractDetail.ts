@@ -114,22 +114,21 @@ export function useModuleContractDetail(props: ModuleContractDetailPaneProps) {
   const effectiveBindings = propBindings !== undefined ? propBindings : loadedBindings;
   const effectiveArchProcesses = archProcesses.length > 0 ? archProcesses : availableArchProcesses;
 
-  const loadContracts = useCallback(
-    async (moduleId: string) => {
-      setLoadingContracts(true);
-      try {
-        const res = await archApi.listServiceContracts({ definer_module_id: moduleId });
-        const items = res.items ?? [];
-        setContracts(items);
-        if (items.length > 0 && !selectedContractId) setSelectedContractId(items[0].id);
-      } catch {
-        setContracts([]);
-      } finally {
-        setLoadingContracts(false);
-      }
-    },
-    [selectedContractId]
-  );
+  const loadContracts = useCallback(async (moduleId: string) => {
+    setLoadingContracts(true);
+    try {
+      const res = await archApi.listServiceContracts({ definer_module_id: moduleId });
+      const items = res.items ?? [];
+      setContracts(items);
+      setSelectedContractId((prev) =>
+        prev && items.some((c) => String(c.id) === String(prev)) ? prev : (items[0]?.id ?? null)
+      );
+    } catch {
+      setContracts([]);
+    } finally {
+      setLoadingContracts(false);
+    }
+  }, []);
 
   const loadAllContracts = useCallback(async () => {
     try {
