@@ -314,11 +314,6 @@ type ProtoConflictsReportDTO struct {
 	SymbolConflicts   []SymbolConflictItem  `json:"symbol_conflicts"`
 }
 
-// DetectConflictsAndMarkExternalCopies 执行全池符号冲突预检（默认 product_id=0）。
-func DetectConflictsAndMarkExternalCopies(ctx context.Context, db *gorm.DB) (*ProtoConflictsReportDTO, error) {
-	return DetectConflictsAndMarkExternalCopiesForProduct(ctx, db, 0)
-}
-
 // DetectConflictsAndMarkExternalCopiesForProduct 按 product_id 隔离执行池符号冲突预检并自动标记非权威外部副本。
 func DetectConflictsAndMarkExternalCopiesForProduct(ctx context.Context, db *gorm.DB, productID uint) (*ProtoConflictsReportDTO, error) {
 	if db == nil {

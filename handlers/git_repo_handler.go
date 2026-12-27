@@ -10,7 +10,6 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 
 	commonModels "code-common/backend/models"
@@ -25,9 +24,6 @@ import (
 	"gorm.io/datatypes"
 	"gorm.io/gorm"
 )
-
-// activeGitRepoSyncs 进程内按仓库维度的同步互斥锁，防止单仓并发同步踩踏
-var activeGitRepoSyncs sync.Map // map[uint64]struct{}
 
 // GitProtoBundleDTO Monorepo Bundle 标准化响应模型（已将 JSONB 数组字段直接解码为字符串切片）
 type GitProtoBundleDTO struct {
@@ -149,12 +145,6 @@ type gitRepoUpdateRequest struct {
 	DefaultBranch      *string `json:"default_branch"`
 	CredentialPlain    *string `json:"credential_plain"`
 	WebhookSecretPlain *string `json:"webhook_secret_plain"`
-}
-
-type triggerGitSyncRequest struct {
-	BundleID       *uint64 `json:"bundle_id"`
-	Branch         string  `json:"branch"`
-	ForceRecompile bool    `json:"force_recompile"`
 }
 
 func toGitProtoBundleDTO(b models.GitProtoBundle) GitProtoBundleDTO {
@@ -1073,14 +1063,6 @@ func DeleteGitRepoBundle(c *gin.Context) {
 		return
 	}
 
-	if _, running := activeGitRepoSyncs.Load(repoID); running {
-		c.JSON(http.StatusConflict, gin.H{
-			"err_code": "GIT_SYNC_IN_PROGRESS",
-			"error":    "所属仓库正在同步中，请稍后再删除 Bundle",
-		})
-		return
-	}
-
 	if poolVersion(c).ID != 0 {
 		var count int64
 		if err := poolDB(c).Model(&models.ProtoFile{}).Where("bundle_id=?", existing.ID).Count(&count).Error; err != nil {
@@ -1123,190 +1105,6 @@ func DeleteGitRepoBundle(c *gin.Context) {
 		"git_proto_bundle", existing.ID, existing.BundleName, beforeDTO, nil)
 
 	c.JSON(http.StatusOK, gin.H{"message": "Monorepo Proto Bundle 已删除"})
-}
-
-// TriggerGitRepoSync POST /api/git-repos/:id/sync
-// 异步触发整仓或指定 Bundle 的无状态 Git 拉取、增量版本快照、编译与静态扫描，完成后推送 SSE git_sync.completed
-func TriggerGitRepoSync(c *gin.Context) {
-	repoID, err := strconv.ParseUint(c.Param("id"), 10, 64)
-	if err != nil || repoID == 0 {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "非法的仓库 ID"})
-		return
-	}
-
-	productID := GetProductID(c)
-	var repo models.GitRepo
-	if err := applyGitRepoProductScope(poolDB(c), productID).First(&repo, repoID).Error; err != nil {
-		if errors.Is(err, gorm.ErrRecordNotFound) {
-			c.JSON(http.StatusNotFound, gin.H{"error": gitclient.ErrGitRepoNotFound.Error()})
-			return
-		}
-		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
-		return
-	}
-
-	if !checkSyncRepoScope(c, productID, repo) {
-		return
-	}
-	var req triggerGitSyncRequest
-	if c.Request.ContentLength > 0 {
-		if err := c.ShouldBindJSON(&req); err != nil {
-			c.JSON(http.StatusBadRequest, gin.H{"error": "请求载荷 JSON 格式非法: " + err.Error()})
-			return
-		}
-	}
-
-	if req.BundleID != nil && *req.BundleID > 0 {
-		var b models.GitProtoBundle
-		if err := poolDB(c).Where("id = ? AND git_repo_id = ?", *req.BundleID, repo.ID).First(&b).Error; err != nil {
-			if errors.Is(err, gorm.ErrRecordNotFound) {
-				c.JSON(http.StatusNotFound, gin.H{"error": gitclient.ErrGitBundleNotFound.Error()})
-				return
-			}
-			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
-			return
-		}
-	}
-
-	branch := strings.TrimSpace(req.Branch)
-	if branch == "" {
-		branch = strings.TrimSpace(repo.DefaultBranch)
-		if branch == "" {
-			branch = "main"
-		}
-	}
-
-	// SSRF 快速预检，非法 URL 不进入后台直接返回 400
-	dialer, dErr := loadSafeDialerFromSettings(poolDB(c))
-	if dErr != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": dErr.Error()})
-		return
-	}
-	if err := validateGitRepoEndpointURL(c.Request.Context(), dialer, repo.RepoURL, repo.APIBaseURL); err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
-		return
-	}
-
-	if _, loaded := activeGitRepoSyncs.LoadOrStore(repo.ID, struct{}{}); loaded {
-		c.JSON(http.StatusConflict, gin.H{
-			"err_code": "GIT_SYNC_IN_PROGRESS",
-			"error":    "该仓库当前已有同步任务正在运行",
-		})
-		return
-	}
-
-	if repo.LastSyncStatus == models.GitSyncStatusRunning {
-		// 若库内状态仍显示 RUNNING 且超过 15 分钟视为异常滞留允许接管；否则防重入拦截
-		if time.Since(repo.UpdatedAt) < 15*time.Minute {
-			activeGitRepoSyncs.Delete(repo.ID)
-			c.JSON(http.StatusConflict, gin.H{
-				"err_code": "GIT_SYNC_IN_PROGRESS",
-				"error":    "该仓库当前处于同步执行中",
-			})
-			return
-		}
-	}
-
-	if err := poolDB(c).Model(&repo).Updates(map[string]any{
-		"last_sync_status": models.GitSyncStatusRunning,
-		"last_sync_error":  "",
-	}).Error; err != nil {
-		activeGitRepoSyncs.Delete(repo.ID)
-		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
-		return
-	}
-
-	uid, _ := currentOperatorName(c)
-	decReg, _ := GetDecoderRegistry()
-	db := poolDB(c)
-	broker := GetGlobalSSEBroker()
-	repoSnapshot := repo
-
-	go func() {
-		defer activeGitRepoSyncs.Delete(repoSnapshot.ID)
-		bgCtx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
-		defer cancel()
-
-		syncSvc := gitclient.NewSyncService(db, decReg, nil)
-		opts := gitclient.SyncOptions{
-			Branch:        branch,
-			TriggerSource: models.TriggerSourceManual,
-			OperatorID:    uid,
-			ForceCompile:  req.ForceRecompile,
-		}
-
-		payload := gitclient.GitSyncEventPayload{
-			RepoID:   repoSnapshot.ID,
-			RepoName: repoSnapshot.Name,
-			BundleID: req.BundleID,
-			Branch:   branch,
-			Status:   models.GitSyncStatusSuccess,
-		}
-
-		var syncErr error
-		if req.BundleID != nil && *req.BundleID > 0 {
-			var bres *gitclient.SyncBundleResult
-			bres, syncErr = syncSvc.SyncBundle(bgCtx, *req.BundleID, opts)
-			if bres != nil {
-				payload.BundleName = bres.BundleName
-				payload.TargetSchemaName = bres.TargetSchemaName
-				payload.CommitSHA = bres.CommitSHA
-				payload.AddedFiles = bres.AddedFiles
-				payload.ModifiedFiles = bres.ModifiedFiles
-				payload.DeletedFiles = bres.DeletedFiles
-				payload.CompiledSchemaID = bres.CompiledSchemaID
-				payload.LintReportID = bres.LintReportID
-			}
-		} else {
-			sched := EnsureSyncScheduler(db, decReg, broker)
-			pres, pErr := sched.TriggerRepoSync(bgCtx, repoSnapshot.ID, gitclient.PipelineOptions{
-				ProductID:          productID,
-				ProtosDir:          gitclient.ResolveProductProtosDir(&config.AppConfig, productID),
-				Branch:             branch,
-				OperatorID:         uid,
-				ForceRecompile:     req.ForceRecompile,
-				TriggerBlastRadius: true,
-			})
-			syncErr = pErr
-			if pres != nil {
-				payload.CommitSHA = pres.CommitSHA
-				for _, br := range pres.BundleResults {
-					payload.AddedFiles += br.AddedFiles
-					payload.ModifiedFiles += br.ModifiedFiles
-					payload.DeletedFiles += br.DeletedFiles
-					if br.CompiledSchemaID != nil && payload.CompiledSchemaID == nil {
-						scID := *br.CompiledSchemaID
-						payload.CompiledSchemaID = &scID
-					}
-				}
-			}
-		}
-		if syncErr != nil {
-			payload.Status = models.GitSyncStatusFailed
-			payload.Message = syncErr.Error()
-		}
-		if broker != nil {
-			broker.BroadcastGitSyncCompletedForProduct(productID, payload)
-		}
-	}()
-
-	recordAudit(c, "contract_git:manual_sync", commonModels.AuditLevelP2,
-		fmt.Sprintf("触发 Git 仓库 [%s] 分支 [%s] 异步契约同步", repo.Name, branch),
-		"git_repo", repo.ID, repo.Name, nil, gin.H{
-			"repo_id":   repo.ID,
-			"bundle_id": req.BundleID,
-			"branch":    branch,
-		})
-
-	resp := gin.H{
-		"repo_id": repo.ID,
-		"branch":  branch,
-		"status":  models.GitSyncStatusRunning,
-	}
-	if req.BundleID != nil {
-		resp["bundle_id"] = *req.BundleID
-	}
-	c.JSON(http.StatusAccepted, resp)
 }
 
 // GetGitRepoConsistency GET /api/git-repos/:id/consistency

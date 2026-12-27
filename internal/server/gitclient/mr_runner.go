@@ -1045,7 +1045,20 @@ func (r *MRGateRunner) syncAndPublishMergedBundle(
 	}
 
 	if wantAutoActivate {
-		EnqueueGlobalMRMergePipeline(repo.ID)
+		versionID := repo.VersionID
+		if versionID == 0 && pid > 0 {
+			if v, vErr := models.ResolveProductVersion(r.db.WithContext(ctx), pid, 0, false); vErr == nil {
+				versionID = v.ID
+			}
+		}
+		if pid > 0 && versionID > 0 {
+			EnqueueGlobalMRMergeVersion(VersionTarget{
+				ProductID:      pid,
+				VersionID:      versionID,
+				PlatformRepoID: repo.PlatformRepoID,
+				RepoID:         repo.ID,
+			})
+		}
 	}
 	return schema
 }
@@ -1434,11 +1447,6 @@ type MRLiveImpactItem struct {
 	EnvCount               int    `json:"env_count"`
 	PublisherProcessCount  int    `json:"publisher_process_count"`
 	SubscriberProcessCount int    `json:"subscriber_process_count"`
-}
-
-// QueryAuthoritativeLiveImpact 仅查询权威 SHARED + CONFIRMED 环境的 ACTIVE 放置与非 RETIRED 订阅边，严禁统计或披露 PRIVATE 环境
-func (r *MRGateRunner) QueryAuthoritativeLiveImpact(ctx context.Context, breaking []decoder.BreakingRuleViolation) []MRLiveImpactItem {
-	return r.QueryAuthoritativeLiveImpactForProduct(ctx, 0, breaking)
 }
 
 // QueryAuthoritativeLiveImpactForProduct 按产品隔离查询权威现网影响面。

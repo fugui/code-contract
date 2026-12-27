@@ -1,7 +1,6 @@
 package handlers
 
 import (
-	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -93,53 +92,6 @@ func EnsureSyncScheduler(db *gorm.DB, reg *decoder.Registry, broker *SSEBroker) 
 	return globalSyncScheduler
 }
 
-// SyncAllGitReposHandler 对齐 code-bench repositories 并启动持久化双按钮批处理同步作业 (POST /api/git-repos/sync-all)。
-func SyncAllGitReposHandler(c *gin.Context) {
-	var req gitclient.SyncAllRequest
-	if err := c.ShouldBindJSON(&req); err != nil && !errors.Is(err, io.EOF) {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "请求参数不合法: " + err.Error()})
-		return
-	}
-	uid, opName := currentOperatorName(c)
-	req.ProductID = GetProductID(c)
-	if v := poolVersion(c); v.ID != 0 {
-		req.VersionID = v.ID
-	}
-	req.OperatorID = uid
-	req.TriggeredBy = opName
-
-	job, err := gitclient.RunVersionCollection(c.Request.Context(), poolDB(c), config.AppConfig.Storage, req)
-	if err != nil && job == nil {
-		if !handlePipelineLockOrStaleError(c, err) {
-			versionError(c, err)
-		}
-		return
-	}
-	if job != nil && errors.Is(err, gitclient.ErrCollectionIncomplete) {
-		err = nil
-	}
-	if err != nil {
-		if handlePipelineLockOrStaleError(c, err) {
-			return
-		}
-		if errors.Is(err, gitclient.ErrSharedWriteDisabled) {
-			c.JSON(http.StatusBadRequest, gin.H{
-				"err_code": "SHARED_WRITE_DISABLED",
-				"error":    err.Error(),
-			})
-			return
-		}
-		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
-		return
-	}
-
-	recordAudit(c, "contract_git:sync_all_repos", commonModels.AuditLevelP2,
-		fmt.Sprintf("管理员 [%s] 发起当前产品仓库同步任务 #%d (%s / %s，共 %d 仓)", opName, job.ID, job.Scope, job.CachePolicy, job.TotalRepos),
-		"proto_sync_job", job.ID, fmt.Sprintf("job-%d", job.ID), nil, job)
-
-	c.JSON(http.StatusAccepted, job)
-}
-
 // GetGitReposSyncSummaryHandler 返回 500+ 平台仓 6 态统计汇总与最近任务状态 (GET /api/git-repos/sync-summary)。
 func GetGitReposSyncSummaryHandler(c *gin.Context) {
 	if strings.EqualFold(strings.TrimSpace(c.Query("align")), "true") && poolVersion(c).Status != models.VersionArchived {
@@ -180,147 +132,6 @@ func GetProtoSyncJobHandler(c *gin.Context) {
 		"job":           job,
 		"error_summary": errItems,
 	})
-}
-
-// BatchSyncGitReposHandler 经 SyncScheduler 并发限速派发批量四段式流水线同步 (POST /api/git-repos/batch-sync)。
-func BatchSyncGitReposHandler(c *gin.Context) {
-	var req struct {
-		RepoIDs        []uint64 `json:"repo_ids"`
-		Branch         string   `json:"branch"`
-		ForceRecompile bool     `json:"force_recompile"`
-		Sync           bool     `json:"sync"` // 可选：仅测试/同步调用时等待完成
-	}
-	if err := c.ShouldBindJSON(&req); err != nil && !errors.Is(err, io.EOF) {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "请求参数不合法"})
-		return
-	}
-
-	productID := GetProductID(c)
-	scope, err := gitclient.LoadCollectionScope(c.Request.Context(), poolDB(c), productID)
-	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
-		return
-	}
-	q := poolDB(c).Model(&models.GitRepo{}).Where("product_id = ? AND platform_repo_id IN ? AND sync_enabled", productID, scope.IDs(0))
-	if len(req.RepoIDs) > 0 {
-		q = q.Where("id IN ?", req.RepoIDs)
-	}
-	var repoIDs []uint64
-	if err := q.Order("id").Pluck("id", &repoIDs).Error; err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
-		return
-	}
-	if len(req.RepoIDs) > 0 && len(req.RepoIDs) != len(repoIDs) {
-		c.JSON(http.StatusNotFound, gin.H{"error": "存在不可采集的仓库 ID"})
-		return
-	}
-
-	uid, opName := currentOperatorName(c)
-	decReg, _ := GetDecoderRegistry()
-	db := poolDB(c)
-	broker := GetGlobalSSEBroker()
-	sched := EnsureSyncScheduler(db, decReg, broker)
-
-	opts := gitclient.PipelineOptions{
-		ProductID:          productID,
-		Branch:             strings.TrimSpace(req.Branch),
-		OperatorID:         uid,
-		ForceRecompile:     req.ForceRecompile,
-		TriggerBlastRadius: true,
-	}
-
-	if req.Sync {
-		errMap := sched.BatchTriggerSync(c.Request.Context(), repoIDs, opts)
-		errsOut := make(map[string]string, len(errMap))
-		for k, v := range errMap {
-			if v != nil {
-				errsOut[strconv.FormatUint(k, 10)] = v.Error()
-			}
-		}
-		recordAudit(c, "contract_git:batch_sync", commonModels.AuditLevelP2,
-			fmt.Sprintf("管理员 [%s] 触发批量四段式契约同步 (%d 仓)", opName, len(repoIDs)),
-			"git_repo", 0, "batch-sync", nil, gin.H{"repo_ids": repoIDs})
-		c.JSON(http.StatusAccepted, gin.H{
-			"status":   "completed",
-			"repo_ids": repoIDs,
-			"errors":   errsOut,
-		})
-		return
-	}
-
-	go func(ids []uint64, o gitclient.PipelineOptions) {
-		bgCtx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
-		defer cancel()
-		_ = sched.BatchTriggerSync(bgCtx, ids, o)
-	}(append([]uint64(nil), repoIDs...), opts)
-
-	recordAudit(c, "contract_git:batch_sync", commonModels.AuditLevelP2,
-		fmt.Sprintf("管理员 [%s] 派发批量四段式契约同步 (%d 仓)", opName, len(repoIDs)),
-		"git_repo", 0, "batch-sync", nil, gin.H{"repo_ids": repoIDs})
-
-	c.JSON(http.StatusAccepted, gin.H{
-		"status":   models.GitSyncStatusRunning,
-		"repo_ids": repoIDs,
-	})
-}
-
-// ReNormalizeGitRepoHandler 基于 DB raw 快照免网络重跑 Stage B~D (POST /api/git-repos/:id/re-normalize)。
-func ReNormalizeGitRepoHandler(c *gin.Context) {
-	repoID, err := strconv.ParseUint(c.Param("id"), 10, 64)
-	if err != nil || repoID == 0 {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "非法的 git_repo ID"})
-		return
-	}
-	var req struct {
-		Force bool `json:"force"`
-	}
-	_ = c.ShouldBindJSON(&req)
-
-	productID := GetProductID(c)
-	var repoCheck models.GitRepo
-	if findErr := applyGitRepoProductScope(poolDB(c), productID).Select("id").First(&repoCheck, repoID).Error; findErr != nil {
-		if errors.Is(findErr, gorm.ErrRecordNotFound) {
-			c.JSON(http.StatusNotFound, gin.H{"error": gitclient.ErrGitRepoNotFound.Error()})
-			return
-		}
-		c.JSON(http.StatusInternalServerError, gin.H{"error": findErr.Error()})
-		return
-	}
-
-	uid, opName := currentOperatorName(c)
-	decReg, _ := GetDecoderRegistry()
-	res, err := gitclient.ReNormalizeRepo(
-		c.Request.Context(),
-		poolDB(c),
-		decReg,
-		MakeSSEEventBroadcaster(GetGlobalSSEBroker()),
-		repoID,
-		gitclient.PipelineOptions{
-			ProductID:          productID,
-			ProtosDir:          gitclient.ResolveProductProtosDir(&config.AppConfig, productID),
-			OperatorID:         uid,
-			ForceRenormalize:   true,
-			ForceRecompile:     req.Force,
-			TriggerBlastRadius: true,
-		},
-	)
-	if err != nil {
-		if handlePipelineLockOrStaleError(c, err) {
-			return
-		}
-		if errors.Is(err, gorm.ErrRecordNotFound) {
-			c.JSON(http.StatusNotFound, gin.H{"error": gitclient.ErrGitRepoNotFound.Error()})
-			return
-		}
-		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
-		return
-	}
-
-	recordAudit(c, "contract_git:re_normalize", commonModels.AuditLevelP2,
-		fmt.Sprintf("管理员 [%s] 对仓库 [%s] 免网络重跑 Stage B~D 清理清洗", opName, res.RepoName),
-		"git_repo", repoID, res.RepoName, nil, res)
-
-	c.JSON(http.StatusOK, res)
 }
 
 // GetGitReposBaselineReportHandler 输出全平台共享仓采集与基线试编译报告 (GET /api/git-repos/baseline-report)。
@@ -805,18 +616,4 @@ func HandleGitSyncWebhook(c *gin.Context) {
 	}
 
 	handleVersionPush(c, &repo, rawBody)
-}
-
-// checkSyncRepoScope 在派发异步任务前校验当前树，避免向已解绑仓返回成功受理。
-func checkSyncRepoScope(c *gin.Context, productID uint, repo models.GitRepo) bool {
-	scope, err := gitclient.LoadCollectionScope(c.Request.Context(), poolDB(c), productID)
-	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
-		return false
-	}
-	if _, ok := scope[repo.PlatformRepoID]; !ok || !repo.SyncEnabled || repo.ProductID == nil || *repo.ProductID != productID {
-		c.JSON(http.StatusNotFound, gin.H{"error": "当前产品没有可采集的目标仓库"})
-		return false
-	}
-	return true
 }

@@ -158,7 +158,7 @@
    - **优先级**：保留 ADR-43 D2 的同租户发布者自动补挂作为契约层首选 `PUB` 来源；P-2 盲录用于未知 topic 发现及发布者无法纳管时的只读观测（**多节点部署下存在 PUB 在远端节点、本机仅见 SUB 的 topic，如 `WSSSD_R_STATUS_CHANGED`，此时 P-2 盲录为唯一可观测入口**）；
    - **展示口径**：同批次同时捕获 `PUB` 与 `DELIVER` 时，调用链与时序泳道默认主展示 `PUB`，`DELIVER` 作为对账与观测辅通道；
    - **四元组 `(topic, trace_id, span_id, payload_sha256)` 仅作跨侧候选关联键，严禁作强制去重键**：若同一 span 连续发布两条完全相同的消息且两个订阅者各收两次，正确结果必须保留全部 **2 条 PUB 和 4 条 DELIVER**（单 PID 同秒多订阅对象投递，如 `AllProcessInfo` 单 PID ~12 个常驻对象，亦须按 `source_seq` 独立保真，严禁合并）。存储幂等、视图关联与重放选择必须分离：每条采集记录携带稳定来源序号（`source_seq`），跨侧关联优先使用剥头后的完整 `RawData` SHA-256 并按订阅实例与发生次序呈现一对多关系；`trace_id == ""`、缺 span、截断或同键多解时仅作弱候选提示，不自动合并也不生成重复注入计划；
-   - **既有唯一索引与 span 宽度定案**：实施时须同步复核 [event_partition_manager.go](../../models/event_partition_manager.go) 中 `uk_contract_er_dedup` 与新观测表索引，避免同一时间戳下不同 `side` / `process_id` 发生误冲突；V-5 已证实内层 `DataWithTrace.spanId` 高 32 bit 恒 0（发布侧 `uint32` 零扩展、订阅侧 `static_cast<VOS_UINT32>`、生成侧 32 位，121/121 活体零例外），跨侧关联**直接按内层 `DataWithTrace.spanId` 匹配，严禁混用 extern head 的 `uiPubsubSpanID`**。
+   - **既有唯一索引与 span 宽度定案**：实施时须同步复核 [daily_partition_manager.go](../../models/daily_partition_manager.go) 中 `uk_contract_er_dedup` 与新观测表索引，避免同一时间戳下不同 `side` / `process_id` 发生误冲突；V-5 已证实内层 `DataWithTrace.spanId` 高 32 bit 恒 0（发布侧 `uint32` 零扩展、订阅侧 `static_cast<VOS_UINT32>`、生成侧 32 位，121/121 活体零例外），跨侧关联**直接按内层 `DataWithTrace.spanId` 匹配，严禁混用 extern head 的 `uiPubsubSpanID`**。
 5. **SUB 重放分类与拆分推进（M46-C1a / M46-C1b vs M46-C2）**：
    - **A 类（因果闭环型）**：如 `MSC_PARA_EVENT` / `ESC_PARA_EVENT`（前置 RPC 返 ID → 事件携 ID → 后置拉取 RPC 消费 ID），拆分为两段独立评审推进：
      - **M46-C1a**：聚焦来源可证、运行于独立重放环境的现有 `SCActionResultAvailableMsg` 结构体链路与跨侧候选关联展示；
@@ -173,7 +173,7 @@
 1. **新观测表 `contract_pubsub_observation_records`**：
    - 严格遵循 `config.TablePrefix`（`contract_`）前缀红线（[architecture_guard_test.go](../../models/architecture_guard_test.go)）；
    - 包含 `product_id`（ADR-36 C 类业务表必填），核心字段：`id, occurred_at, product_id, version_id, agent_id, session_id, source_seq, process_id, arch_process_id, side(PUB|DELIVER), topic, topic_id, pid, uid, process_name, envelope_status(OK|EMPTY_RAW|DECODE_FAILED), payload_bytes, payload_sha256, orig_len, truncated, trace_id, span_id, father_span_id, sample_rate, suppressed_count`（其中 `version_id`/`agent_id` 用于从会话快照定位对应的版本化解码器，`source_seq` 为单会话内单 Agent 的稳定来源序号）；
-   - 仿照 [event_partition_manager.go](../../models/event_partition_manager.go) 按 `occurred_at` 执行 PostgreSQL 按日 `PARTITION BY RANGE`，接入 [retention.go](../../internal/server/recorder/retention.go) 自动 DROP 过期子分区，**独立短保留期建议 7 天**（独立于契约事件 30 天）；`DeleteSession` 同步级联删除该会话观测行；
+   - 仿照 [daily_partition_manager.go](../../models/daily_partition_manager.go) 按 `occurred_at` 执行 PostgreSQL 按日 `PARTITION BY RANGE`，接入 [retention.go](../../internal/server/recorder/retention.go) 自动 DROP 过期子分区，**独立短保留期建议 7 天**（独立于契约事件 30 天）；`DeleteSession` 同步级联删除该会话观测行；
    - 同步更新 `models/db.go`（`OwnModels` / `BusinessTableNames`）与 `models/architecture_guard_test.go` 表计数守卫。
 2. **新事件目录表 `contract_event_catalogs`（M46-B 新增）**：
    - 严格遵循 `config.TablePrefix`（`contract_`）与 ADR-36 `product_id` 要求；

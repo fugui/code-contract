@@ -625,7 +625,7 @@ func TestBuildTopologyGraph_PhysicalV2_ZeroModulesDrawsProcessEdges_ExcludesPriv
 	}).Error
 
 	// 1. 全局并集 (envAgentID=0)
-	gUnion, err := BuildTopologyGraph(db, TopologyViewPhysical)
+	gUnion, err := BuildTopologyGraphForProduct(db, 0, TopologyViewPhysical)
 	if err != nil {
 		t.Fatalf("BuildTopologyGraph V2 failed: %v", err)
 	}
@@ -651,7 +651,7 @@ func TestBuildTopologyGraph_PhysicalV2_ZeroModulesDrawsProcessEdges_ExcludesPriv
 	}
 
 	// 2. 指定 PRIVATE envAgentID=privAgent.ID -> 包含该私有环境的 PROVISIONAL 节点
-	gPriv, err := BuildTopologyGraph(db, TopologyViewPhysical, privAgent.ID)
+	gPriv, err := BuildTopologyGraphForProduct(db, 0, TopologyViewPhysical, privAgent.ID)
 	if err != nil {
 		t.Fatalf("BuildTopologyGraph V2 priv failed: %v", err)
 	}
@@ -675,7 +675,7 @@ func TestBuildTopologyGraph_PhysicalV2_ZeroModulesDrawsProcessEdges_ExcludesPriv
 	if err := db.CreateInBatches(&bulkProcs, 100).Error; err != nil {
 		t.Fatalf("bulk create 165 failed: %v", err)
 	}
-	gCollapse, err := BuildTopologyGraph(db, TopologyViewPhysical)
+	gCollapse, err := BuildTopologyGraphForProduct(db, 0, TopologyViewPhysical)
 	if err != nil {
 		t.Fatalf("BuildTopologyGraph collapse check failed: %v", err)
 	}
@@ -692,7 +692,7 @@ func TestBuildTopologyGraph_PhysicalV2_ZeroModulesDrawsProcessEdges_ExcludesPriv
 	if err := db.CreateInBatches(&bulk510, 100).Error; err != nil {
 		t.Fatalf("bulk create 360 failed: %v", err)
 	}
-	gTrunc, err := BuildTopologyGraph(db, TopologyViewPhysical)
+	gTrunc, err := BuildTopologyGraphForProduct(db, 0, TopologyViewPhysical)
 	if err != nil {
 		t.Fatalf("BuildTopologyGraph truncate check failed: %v", err)
 	}

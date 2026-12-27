@@ -199,11 +199,6 @@ type DBProtoSourceProvider struct {
 	productID uint
 }
 
-// NewDBProtoSourceProvider 创建基于 PostgreSQL contract_proto_files 的 Tier 2 源码提供者（默认 product_id=0 兼容旧调用）
-func NewDBProtoSourceProvider(db *gorm.DB) *DBProtoSourceProvider {
-	return &DBProtoSourceProvider{db: db}
-}
-
 // NewDBProtoSourceProviderForProduct 创建按 product_id 隔离的 Tier 2 源码提供者
 func NewDBProtoSourceProviderForProduct(db *gorm.DB, productID uint) *DBProtoSourceProvider {
 	return &DBProtoSourceProvider{db: db, productID: productID}

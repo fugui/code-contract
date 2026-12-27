@@ -416,11 +416,6 @@ func ValidateContractRealizationGuard(tx *gorm.DB, contractID uint64, implModule
 	return detectDirectedCycle(adj, snap, seeds...)
 }
 
-// ValidateAllTopologyLayerAndCycleConstraints 兼容入口（校验全部产品或默认产品 0）。
-func ValidateAllTopologyLayerAndCycleConstraints(tx *gorm.DB) error {
-	return ValidateAllTopologyLayerAndCycleConstraintsForProduct(tx, 0)
-}
-
 // ValidateAllTopologyLayerAndCycleConstraintsForProduct 全量校验指定产品事务内所有内部 DEPEND、REALIZATION、DISPATCH 层级及有向环不变式。
 func ValidateAllTopologyLayerAndCycleConstraintsForProduct(tx *gorm.DB, productID uint) error {
 	snap, err := loadModuleLayerSnapshotForProduct(tx, productID)

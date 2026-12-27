@@ -13,7 +13,6 @@ import (
 	"time"
 
 	commonModels "code-common/backend/models"
-	"code-contract/config"
 	"code-contract/internal/server/decoder"
 	"code-contract/internal/testutil"
 	"code-contract/models"
@@ -1887,7 +1886,7 @@ service SwDemoSvc {
 				run1.InputFingerprint, run2.InputFingerprint, rep2.Stats)
 		}
 
-		// Verify Stage D PublishWorkspaceBundles compiles cleanly!
+		// Verify Stage D compilation of reconciled non-external-copy bundle files succeeds cleanly!
 		var dbA, dbB, dbSvc models.ProtoFile
 		_ = db.First(&dbA, pfA.ID).Error
 		_ = db.First(&dbB, pfB.ID).Error
@@ -1896,18 +1895,27 @@ service SwDemoSvc {
 			t.Fatalf("expected exactly one external copy between duplicate bundle files, got A=%v B=%v", dbA.IsExternalCopy, dbB.IsExternalCopy)
 		}
 
-		cfgCopy := config.AppConfig
-		cfgCopy.Storage.CodesDir = tmpRoot
-		cfgCopy.Storage.ProtosDir = filepath.Join(tmpRoot, "protos")
-		config.ApplyProtoPipelineDefaults(&cfgCopy.ProtoPipeline)
-		pubRun, details, err := PublishWorkspaceBundles(ctx, db, reg, &cfgCopy, PublishWorkspaceOptions{
-			ProductID: pid, BundleIDs: []uint64{bundle.ID}, PublishMode: models.PublishModeAuto, TriggeredBy: "test-admin",
-		})
-		if err != nil {
-			t.Fatalf("PublishWorkspaceBundles failed: %v", err)
+		compileFiles := map[string]string{}
+		for _, pf := range []models.ProtoFile{dbA, dbB, dbSvc} {
+			if pf.IsExternalCopy {
+				continue
+			}
+			var ver models.ProtoFileVersion
+			if err := db.Where("proto_file_id = ?", pf.ID).Order("version DESC").First(&ver).Error; err != nil {
+				t.Fatalf("load version for %s: %v", pf.FilePath, err)
+			}
+			compileFiles[pf.FilePath] = ver.ContentText
 		}
-		if pubRun.Status != models.PublishRunStatusCompleted || details.BundleResults[0].Status != models.BundlePublishStatusPublished {
-			t.Fatalf("expected Stage D publish success, got run=%+v details=%+v", pubRun, details)
+		if _, _, _, err := reg.CompileAndSaveSchema(ctx, decoder.CompileProtoBundleInput{
+			ProductID:      pid,
+			Name:           bundle.TargetSchemaName,
+			Category:       bundle.Category,
+			Files:          compileFiles,
+			AutoActivate:   true,
+			SourceType:     models.ProtoSourceGitSync,
+			SourceProvider: decoder.NewDBProtoSourceProviderForProduct(db, pid),
+		}); err != nil {
+			t.Fatalf("reconciled bundle compile failed: %v", err)
 		}
 		return nil
 	}); err != nil {

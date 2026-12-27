@@ -60,11 +60,6 @@ type ContractResolver struct {
 	contractsByID        map[uint64]MultiImplContractInfo   // contractID -> MultiImplContractInfo
 }
 
-// LoadContractResolver 从数据库加载全部独占服务与多实现契约映射（默认 product_id=0）
-func LoadContractResolver(ctx context.Context, db *gorm.DB) (*ContractResolver, error) {
-	return LoadContractResolverForProduct(ctx, db, 0)
-}
-
 // LoadContractResolverForProduct 按 product_id 加载独占服务与多实现契约映射。
 func LoadContractResolverForProduct(ctx context.Context, db *gorm.DB, productID uint) (*ContractResolver, error) {
 	resolver := &ContractResolver{

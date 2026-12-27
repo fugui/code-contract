@@ -684,7 +684,7 @@ func TestExpandProtoToRuntimeServiceNames_ADR34(t *testing.T) {
 	mustCreate(t, e.db, &s1)
 	mustCreate(t, e.db, &s2)
 
-	expanded, err := ExpandProtoToRuntimeServiceNames(ctx, e.db, "demo.account.AccountService")
+	expanded, err := ExpandProtoToRuntimeServiceNamesForProduct(ctx, e.db, 0, "demo.account.AccountService")
 	if err != nil {
 		t.Fatalf("ExpandProtoToRuntimeServiceNames 失败: %v", err)
 	}
@@ -693,7 +693,7 @@ func TestExpandProtoToRuntimeServiceNames_ADR34(t *testing.T) {
 	}
 
 	// 按单实例精确名查询不应反向拉出兄弟实例
-	single, err := ExpandProtoToRuntimeServiceNames(ctx, e.db, "demo.account.AccountService-Local")
+	single, err := ExpandProtoToRuntimeServiceNamesForProduct(ctx, e.db, 0, "demo.account.AccountService-Local")
 	if err != nil {
 		t.Fatalf("单实例展开失败: %v", err)
 	}

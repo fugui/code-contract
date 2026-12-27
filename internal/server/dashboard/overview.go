@@ -130,11 +130,6 @@ type hintItem struct {
 	lostScore int
 }
 
-// GetOverview 计算并返回全景治理大盘聚合数据（默认 product_id=0 兼容旧调用）
-func GetOverview(ctx context.Context, db *gorm.DB, subsystemID *uint64) (*DashboardOverviewDTO, error) {
-	return GetOverviewForProduct(ctx, db, 0, subsystemID)
-}
-
 // GetOverviewForProduct 按 product_id 与可选 subsystemID 严格隔离聚合全景治理大盘指标 (零 N+1，零扫描 rpc_records bytea)
 func GetOverviewForProduct(ctx context.Context, db *gorm.DB, productID uint, subsystemID *uint64) (*DashboardOverviewDTO, error) {
 	overview := &DashboardOverviewDTO{

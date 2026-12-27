@@ -24,7 +24,7 @@ func TestLoadAndAppendNoiseConfig_DualSource(t *testing.T) {
 	ctx := context.Background()
 
 	// 1. 默认初始态：全局规则和台账标记均为空
-	cfg, err := LoadEffectiveNoiseConfig(ctx, db)
+	cfg, err := LoadEffectiveNoiseConfigForProduct(ctx, db, 0)
 	if err != nil {
 		t.Fatalf("LoadEffectiveNoiseConfig failed: %v", err)
 	}

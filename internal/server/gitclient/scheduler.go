@@ -2,7 +2,6 @@ package gitclient
 
 import (
 	"context"
-	"fmt"
 	"log"
 	"strconv"
 	"strings"
@@ -11,12 +10,11 @@ import (
 
 	"code-contract/config"
 	"code-contract/internal/server/decoder"
-	"code-contract/models"
 
 	"gorm.io/gorm"
 )
 
-// SyncScheduler 提供定时增量同步、并发 Worker 池、按 Git 服务器限速、singleflight 去重与 LOCAL_CACHE_ONLY 变更检测 (ADR-26 §2.7)。
+// SyncScheduler 提供定时增量同步、并发 Worker 池、按版本池去重与目录树恢复 (ADR-26 / ADR-41)。
 type SyncScheduler struct {
 	db             *gorm.DB
 	reg            *decoder.Registry
@@ -24,14 +22,11 @@ type SyncScheduler struct {
 	jobBroadcaster SyncJobBroadcaster
 	cfg            *config.Config
 
-	queueMu     sync.Mutex
-	pending     map[uint]*versionWork
-	root        context.Context
-	progress    func(uint, uint) func(VersionRunResult)
-	sem         chan struct{}
-	hostMu      sync.Mutex
-	hostLastHit map[string]time.Time
-	hostMinGap  time.Duration
+	queueMu  sync.Mutex
+	pending  map[uint]*versionWork
+	root     context.Context
+	progress func(uint, uint) func(VersionRunResult)
+	sem      chan struct{}
 }
 
 // SetJobBroadcaster 注册批处理同步任务进度 SSE 广播器。
@@ -52,43 +47,14 @@ func NewSyncScheduler(db *gorm.DB, reg *decoder.Registry, broadcaster EventBroad
 		conc = 4
 	}
 	return &SyncScheduler{
-		db:      db,
-		pending: map[uint]*versionWork{}, root: context.Background(),
+		db:          db,
+		pending:     map[uint]*versionWork{},
+		root:        context.Background(),
 		reg:         reg,
 		broadcaster: broadcaster,
 		cfg:         cfg,
 		sem:         make(chan struct{}, conc),
-		hostLastHit: make(map[string]time.Time),
-		hostMinGap:  100 * time.Millisecond,
 	}
-}
-
-// TriggerRepoSync 已由按版本整池流水线取代，保留签名以拒绝旧的无版本同步调用。
-func (s *SyncScheduler) TriggerRepoSync(ctx context.Context, repoID uint64, opts PipelineOptions) (*PipelineRunResult, error) {
-	if s == nil || s.db == nil {
-		return nil, fmt.Errorf("SyncScheduler 未初始化")
-	}
-	return nil, models.ErrVersionConflict
-}
-
-// BatchTriggerSync 并发调度批量仓库同步（自动分批限流，避免与 code-shield 高峰争抢写锁）。
-func (s *SyncScheduler) BatchTriggerSync(ctx context.Context, repoIDs []uint64, opts PipelineOptions) map[uint64]error {
-	errs := make(map[uint64]error)
-	var mu sync.Mutex
-	var wg sync.WaitGroup
-	for _, rid := range repoIDs {
-		wg.Add(1)
-		go func(id uint64) {
-			defer wg.Done()
-			if _, err := s.TriggerRepoSync(ctx, id, opts); err != nil {
-				mu.Lock()
-				errs[id] = err
-				mu.Unlock()
-			}
-		}(rid)
-	}
-	wg.Wait()
-	return errs
 }
 
 // Start 启动定时增量调度与目录树对账后台协程。

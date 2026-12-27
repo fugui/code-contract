@@ -1161,16 +1161,6 @@ func LoadActiveGovernanceConfigForProduct(ctx context.Context, db *gorm.DB, prod
 	}, nil
 }
 
-// SaveGovernanceConfig 验证 proto-governance/v1 并持久化（默认 product_id=0）。
-func SaveGovernanceConfig(
-	ctx context.Context,
-	db *gorm.DB,
-	doc GovernanceConfigDoc,
-	updatedBy string,
-) (*GovernanceConfigSnapshot, []models.GitRepo, []ExportTargetCollision, error) {
-	return SaveGovernanceConfigForProduct(ctx, db, 0, doc, updatedBy)
-}
-
 // SaveGovernanceConfigForProduct 按 product_id 验证 proto-governance/v1、检测同产品目录碰撞并持久化为新激活版本。
 func SaveGovernanceConfigForProduct(
 	ctx context.Context,

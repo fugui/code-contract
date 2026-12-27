@@ -1174,11 +1174,6 @@ func aggregateCatalogGoldenCoverage(ctx context.Context, db *gorm.DB, productID 
 	return result, nil
 }
 
-// ComputeFiveStateRadar 计算权威 SHARED 环境五态契约健康雷达（默认 product_id=0）
-func ComputeFiveStateRadar(ctx context.Context, db *gorm.DB) (*FiveStateRadarDTO, error) {
-	return ComputeFiveStateRadarForProduct(ctx, db, 0)
-}
-
 // ComputeFiveStateRadarForProduct 按 product_id 隔离计算权威 SHARED 环境五态契约健康雷达（严格排除 PRIVATE 与 PROVISIONAL）
 func ComputeFiveStateRadarForProduct(ctx context.Context, db *gorm.DB, productID uint) (*FiveStateRadarDTO, error) {
 	if db == nil {
@@ -1296,16 +1291,6 @@ func ListUnifiedCatalogServices(
 	}, nil
 }
 
-// CorrelateCatalogServices 执行四级 .pb 自动撮合：
-// 1a. EXACT: 全名精确命中 ProtoOperation.ServiceName -> 自动写入 proto_service_name 并触发解码器重载
-// 1b. EXACT: 带 package 全限定前缀命中 ProtoOperation.ServiceName -> 自动写入 proto_service_name 并触发解码器重载
-// 1c. EXACT: 无 package 短名全局唯一命中 ProtoOperation.ProtoService -> 自动写入 proto_service_name（多包同名冲突拦截）
-// 2. HEURISTIC: DOPRA 31B 截断前缀唯一命中 -> 仅写 proto_suggested_name
-// 3. FINGERPRINT: 录制操作集合覆盖激活 .pb 方法数 >= 80% 且唯一命中 -> 仅写 proto_suggested_name
-func CorrelateCatalogServices(ctx context.Context, db *gorm.DB, serviceIDs []uint64) (*CatalogCorrelateResult, error) {
-	return CorrelateCatalogServicesForProduct(ctx, db, 0, serviceIDs)
-}
-
 // CorrelateCatalogServicesForProduct 按 product_id 隔离执行统一契约服务目录三级 .pb 撮合
 func CorrelateCatalogServicesForProduct(ctx context.Context, db *gorm.DB, productID uint, serviceIDs []uint64) (*CatalogCorrelateResult, error) {
 	coreRes, err := correlateServicesCore(ctx, db, productID, serviceIDs, false, 0)
@@ -1317,20 +1302,6 @@ func CorrelateCatalogServicesForProduct(ctx context.Context, db *gorm.DB, produc
 		SuggestedCount: coreRes.SuggestedCount,
 		Reloaded:       coreRes.Reloaded,
 	}, nil
-}
-
-// ConfirmCatalogServiceProto 确认采纳推荐或人工绑定的 .pb 服务全名并校验层级权限：
-// - 未认领身份：允许任意可见用户确认（P2 审计）
-// - 已认领服务：仅限 contract_admin 或所属模块/子系统负责人确认（P1 审计）
-func ConfirmCatalogServiceProto(
-	ctx context.Context,
-	db *gorm.DB,
-	serviceID uint64,
-	protoServiceName string,
-	userID uint,
-	isAdmin bool,
-) (*models.ModuleService, string, error) {
-	return ConfirmCatalogServiceProtoForProduct(ctx, db, 0, serviceID, protoServiceName, userID, isAdmin)
 }
 
 // ConfirmCatalogServiceProtoForProduct 按 product_id 校验并确认服务的规范 Proto 服务名映射

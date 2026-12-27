@@ -170,7 +170,7 @@ func TestAlignPlatformRepositories_SharedTreeBindings(t *testing.T) {
 }
 
 func TestProductSync_DeduplicatesTreeAndRejectsDetachedRetry(t *testing.T) {
-	db, reg := setupGitClientTestDB(t)
+	db, _ := setupGitClientTestDB(t)
 	a, err := models.SeedTestProductTree(db, "SYNC_TREE", nil)
 	if err != nil {
 		t.Fatal(err)
@@ -198,7 +198,6 @@ func TestProductSync_DeduplicatesTreeAndRejectsDetachedRetry(t *testing.T) {
 		t.Fatalf("set origin url failed: %v (%s)", rErr, string(out))
 	}
 	ver := testutil.EnsureDefaultVersion(t, db, a.Product.ID)
-	sched := NewSyncScheduler(db, reg, nil, &cfg)
 	job, err := RunVersionCollection(ctx, db, cfg.Storage, SyncAllRequest{ProductID: a.Product.ID, CachePolicy: models.SyncCachePolicyCacheOnly, WaitSync: true})
 	if err != nil || job.TotalRepos != 1 || job.HasProtoCount != 1 {
 		t.Fatalf("只采一次且应包含顶层 pg %+v %v", job, err)
@@ -210,9 +209,6 @@ func TestProductSync_DeduplicatesTreeAndRejectsDetachedRetry(t *testing.T) {
 	gov := models.ProtoGovernanceConfig{ProductID: a.Product.ID, VersionID: ver.ID, Revision: 1, IsActive: true, ConfigJSON: []byte(`{"global":{"exclude_repo_patterns":["^tree$"]}}`)}
 	if err := db.Create(&gov).Error; err != nil {
 		t.Fatal(err)
-	}
-	if _, err := sched.TriggerRepoSync(ctx, gr.ID, PipelineOptions{ProductID: a.Product.ID, CachePolicy: models.SyncCachePolicyCacheOnly}); !errors.Is(err, models.ErrVersionConflict) {
-		t.Errorf("已退役单仓同步接口应返回 ErrVersionConflict %v", err)
 	}
 	job, err = RunVersionCollection(ctx, db, cfg.Storage, SyncAllRequest{ProductID: a.Product.ID, CachePolicy: models.SyncCachePolicyCacheOnly, WaitSync: true})
 	if err != nil || job.TotalRepos != 0 {
@@ -236,9 +232,6 @@ func TestProductSync_DeduplicatesTreeAndRejectsDetachedRetry(t *testing.T) {
 		return nil
 	}); err != nil {
 		t.Fatal(err)
-	}
-	if _, err := sched.TriggerRepoSync(ctx, gr.ID, PipelineOptions{ProductID: a.Product.ID, CachePolicy: models.SyncCachePolicyCacheOnly}); !errors.Is(err, models.ErrVersionConflict) {
-		t.Fatalf("已退役单仓同步接口应返回 ErrVersionConflict %v", err)
 	}
 	job, err = RunVersionCollection(ctx, db, cfg.Storage, SyncAllRequest{ProductID: a.Product.ID, CachePolicy: models.SyncCachePolicyCacheOnly, WaitSync: true})
 	if err != nil || job.TotalRepos != 0 {

@@ -152,11 +152,7 @@ func main() {
 	handlers.InitGlobalSyncScheduler(syncSched)
 	syncSched.Start(rootCtx)
 	broker := handlers.GetGlobalSSEBroker()
-	gitclient.InitGlobalPipelineDebouncer(models.DB, syncSched, decoderReg, &config.AppConfig, func(evt gitclient.PipelineProgressEvent) {
-		if broker != nil {
-			broker.BroadcastProtoPipelineProgress(evt)
-		}
-	})
+	gitclient.InitGlobalMRMergeScheduler(syncSched, time.Duration(config.AppConfig.ProtoPipeline.MRMergeDebounceSec)*time.Second)
 	go func(ctx context.Context) {
 		notifier := notify.NewDispatcher(models.DB, broker)
 		ticker := time.NewTicker(24 * time.Hour)

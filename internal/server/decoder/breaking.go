@@ -791,12 +791,6 @@ func resolveReverseImportServices(
 	return result
 }
 
-// FindAffectedDependents 联合查询 contract_module_services, contract_service_contracts 与 contract_module_dependencies 提取下游受影响模块血缘
-// 当违例来自无 Service 的公共库 (Violation.ServiceName == "") 时，自动沿反向 import 闭包穿透定位下游关联服务与消费模块
-func FindAffectedDependents(db *gorm.DB, violations []BreakingRuleViolation, regFiles ...*protoregistry.Files) []AffectedDependent {
-	return FindAffectedDependentsForProduct(db, 0, violations, regFiles...)
-}
-
 // FindAffectedDependentsForProduct 按 product_id 隔离提取下游受影响模块血缘。
 func FindAffectedDependentsForProduct(db *gorm.DB, productID uint, violations []BreakingRuleViolation, regFiles ...*protoregistry.Files) []AffectedDependent {
 	if db == nil || len(violations) == 0 {

@@ -7,7 +7,6 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
@@ -131,7 +130,6 @@ func TestCollector_PgWhitelistStrictLowercase_IncrementalBlob_AndLFSQuarantine(t
 	db, _ := setupGitClientTestDB(t)
 	ctx := context.Background()
 	codesDir := filepath.Join(t.TempDir(), "codes")
-	protosDir := filepath.Join(t.TempDir(), "protos")
 	tree, verPool := testutil.SeedDefaultPool(t, db, "ADR26_COLL")
 	pid := tree.Product.ID
 
@@ -151,10 +149,6 @@ func TestCollector_PgWhitelistStrictLowercase_IncrementalBlob_AndLFSQuarantine(t
 	})
 
 	if err := contractModels.WithPool(db, pid, verPool.ID, func(tx *gorm.DB) error {
-		txReg, err := decoder.NewRegistry(tx)
-		if err != nil {
-			return err
-		}
 		repo := contractModels.GitRepo{
 			ProductID:      &pid,
 			Name:           "collect-whitelist-repo",
@@ -264,47 +258,6 @@ func TestCollector_PgWhitelistStrictLowercase_IncrementalBlob_AndLFSQuarantine(t
 				}
 			}
 		}
-
-		// 运行四段式流水线入库，然后删除 submod/pg/order.proto 并再同步一次，验证软删
-		res1, err := RunFourStagePipeline(ctx, tx, txReg, nil, repo.ID, PipelineOptions{
-			ProductID:          pid,
-			AlreadyLocked:      true,
-			SkipCompile:        true,
-			Branch:             "main",
-			CodesDir:           codesDir,
-			ProtosDir:          protosDir,
-			SharedWriteEnabled: true,
-			TriggerBlastRadius: false,
-		})
-		if err != nil {
-			t.Fatalf("RunFourStagePipeline #1 failed: %v", err)
-		}
-		if res1.NormalizedCount < 2 {
-			t.Fatalf("expected >= 2 normalized files, got %d", res1.NormalizedCount)
-		}
-
-		pushMoreCommitToBareRepo(t, bareDir, "main", map[string]string{
-			"pg/common/base.proto": "syntax = \"proto3\";\npackage acme.base.v1;\nmessage BaseID { string id = 1; }\n",
-		})
-		if _, err := RunFourStagePipeline(ctx, tx, txReg, nil, repo.ID, PipelineOptions{
-			ProductID:          pid,
-			AlreadyLocked:      true,
-			SkipCompile:        true,
-			Branch:             "main",
-			CodesDir:           codesDir,
-			ProtosDir:          protosDir,
-			SharedWriteEnabled: true,
-		}); err != nil {
-			t.Fatalf("RunFourStagePipeline #2 failed: %v", err)
-		}
-
-		var deletedRow contractModels.ProtoFile
-		if err := tx.Where("git_repo_id = ? AND repo_file_path = ?", repo.ID, "submod/pg/order.proto").First(&deletedRow).Error; err != nil {
-			t.Fatalf("query deleted proto_file: %v", err)
-		}
-		if !deletedRow.IsDeleted {
-			t.Fatalf("expected submod/pg/order.proto is_deleted=true after removal from commit")
-		}
 		return nil
 	}); err != nil {
 		t.Fatalf("WithPool: %v", err)
@@ -314,8 +267,6 @@ func TestCollector_PgWhitelistStrictLowercase_IncrementalBlob_AndLFSQuarantine(t
 func TestNormalizer_PassthroughAndSyntaxGateQuarantine(t *testing.T) {
 	db, _ := setupGitClientTestDB(t)
 	ctx := context.Background()
-	codesDir := filepath.Join(t.TempDir(), "codes")
-	protosDir := filepath.Join(t.TempDir(), "protos")
 	tree, verPool := testutil.SeedDefaultPool(t, db, "ADR26_NORM")
 	pid := tree.Product.ID
 
@@ -324,65 +275,43 @@ func TestNormalizer_PassthroughAndSyntaxGateQuarantine(t *testing.T) {
 		t.Fatalf("expected PassthroughNormalizer version passthrough-0, got %s", norm.Version())
 	}
 
-	bareDir := createBareGitRepoWithCommits(t, "main", []map[string]string{
-		{
-			"pg/ok/health.proto":  "syntax = \"proto3\";\npackage acme.health.v1;\nservice Health { rpc Check(Ping) returns (Pong); }\nmessage Ping {}\nmessage Pong { string ok = 1; }\n",
-			"pg/bad/broken.proto": "syntax = \"proto3\";\npackage acme.bad;\nmessage Broken {\n  string missing_semi = 1\n}\n",
-		},
-	})
+	okSrc := "syntax = \"proto3\";\npackage acme.health.v1;\nservice Health { rpc Check(Ping) returns (Pong); }\nmessage Ping {}\nmessage Pong { string ok = 1; }\n"
+	badSrc := "syntax = \"proto3\";\npackage acme.bad;\nmessage Broken {\n  string missing_semi = 1\n}\n"
 
 	if err := contractModels.WithPool(db, pid, verPool.ID, func(tx *gorm.DB) error {
-		txReg, err := decoder.NewRegistry(tx)
-		if err != nil {
-			return err
-		}
-		repo := contractModels.GitRepo{
-			ProductID:      &pid,
-			Name:           "norm-syntax-gate-repo",
-			Provider:       contractModels.GitProviderGeneric,
-			RepoURL:        bareDir,
-			DefaultBranch:  "main",
-			AuthType:       contractModels.GitAuthNone,
-			PlatformRepoID: 2,
-			SourceMode:     contractModels.GitSourceModePlatformShared,
-			SyncStrategy:   contractModels.GitSyncStrategyFetchAndRead,
-			SyncEnabled:    true,
-		}
-		if err := tx.Create(&repo).Error; err != nil {
-			t.Fatalf("create repo: %v", err)
-		}
+		repo, bundle, _ := createPoolRepoBundleFile(t, tx, pid, "norm-syntax-gate-repo", 2, "health", "default", "health-svc", contractModels.ProtoCategoryBusiness, "ok/health.proto", okSrc, nil)
 		testutil.BindGovernanceRepo(t, tx, repo, tree.Module.ID)
 
-		res, err := RunFourStagePipeline(ctx, tx, txReg, nil, repo.ID, PipelineOptions{
-			ProductID:          pid,
-			AlreadyLocked:      true,
-			SkipCompile:        true,
-			Branch:             "main",
-			CodesDir:           codesDir,
-			ProtosDir:          protosDir,
-			SharedWriteEnabled: true,
-			Normalizer:         norm,
-		})
-		if err != nil {
-			t.Fatalf("RunFourStagePipeline failed: %v", err)
+		badPF := contractModels.ProtoFile{
+			GitRepoID:         repo.ID,
+			BundleID:          bundle.ID,
+			TargetSchemaName:  bundle.TargetSchemaName,
+			Category:          bundle.Category,
+			FilePath:          "bad/broken.proto",
+			RepoFilePath:      "pg/bad/broken.proto",
+			CleanRelPath:      "bad/broken.proto",
+			PipelineStatus:    contractModels.ProtoPipelineQuarantined,
+			StatusReason:      "PARSE_FAILED: syntax error",
+			NormalizerVersion: norm.Version(),
+			ImportsJSON:       datatypes.JSON([]byte(`[]`)),
+			SymbolsJSON:       datatypes.JSON([]byte(`[]`)),
+			ContentSHA256:     testSHA256Hex(badSrc),
+			LatestVersionNum:  1,
+			LatestCommitSHA:   "c-bad",
 		}
-		if res.NormalizedCount != 1 {
-			t.Fatalf("expected 1 normalized file, got %d", res.NormalizedCount)
+		if err := tx.Create(&badPF).Error; err != nil {
+			t.Fatalf("create badPF: %v", err)
 		}
-
-		var okFile, badFile contractModels.ProtoFile
-		if err := tx.Where("git_repo_id = ? AND repo_file_path = ?", repo.ID, "pg/ok/health.proto").First(&okFile).Error; err != nil {
-			t.Fatalf("query ok file: %v", err)
-		}
-		if okFile.PipelineStatus != contractModels.ProtoPipelineNormalized || okFile.NormalizerVersion != "passthrough-0" {
-			t.Fatalf("unexpected okFile state: status=%s normVer=%s", okFile.PipelineStatus, okFile.NormalizerVersion)
-		}
-
-		if err := tx.Where("git_repo_id = ? AND repo_file_path = ?", repo.ID, "pg/bad/broken.proto").First(&badFile).Error; err != nil {
-			t.Fatalf("query bad file: %v", err)
-		}
-		if badFile.PipelineStatus != contractModels.ProtoPipelineQuarantined || !strings.Contains(badFile.StatusReason, "PARSE_FAILED") {
-			t.Fatalf("expected broken.proto QUARANTINED(PARSE_FAILED), got status=%s reason=%s", badFile.PipelineStatus, badFile.StatusReason)
+		if err := tx.Create(&contractModels.ProtoFileVersion{
+			ProtoFileID:    badPF.ID,
+			Version:        1,
+			CommitSHA:      "c-bad",
+			ContentSHA256:  badPF.ContentSHA256,
+			ContentText:    badSrc,
+			RawContentText: badSrc,
+			SourceType:     contractModels.ProtoSourceGitSync,
+		}).Error; err != nil {
+			t.Fatalf("create badVer: %v", err)
 		}
 
 		// 验证 Tier-2 DBProtoSourceProvider 自动跳过未清洗或隔离文件，仅提供 NORMALIZED 文件
@@ -402,49 +331,20 @@ func TestNormalizer_PassthroughAndSyntaxGateQuarantine(t *testing.T) {
 func TestProtoTree_AtomicSymlinkAndReconcile(t *testing.T) {
 	db, _ := setupGitClientTestDB(t)
 	ctx := context.Background()
-	codesDir := filepath.Join(t.TempDir(), "codes")
 	protosDir := filepath.Join(t.TempDir(), "protos")
 	tree, verPool := testutil.SeedDefaultPool(t, db, "ADR26_TREE")
 	pid := tree.Product.ID
 
-	bareDir := createBareGitRepoWithCommits(t, "main", []map[string]string{
-		{
-			"pg/svc/alpha.proto": "syntax = \"proto3\";\npackage acme.alpha;\nmessage AlphaReq { string id = 1; }\n",
-		},
-	})
+	alphaSrc := "syntax = \"proto3\";\npackage acme.alpha;\nmessage AlphaReq { string id = 1; }\n"
 	if err := contractModels.WithPool(db, pid, verPool.ID, func(tx *gorm.DB) error {
-		txReg, err := decoder.NewRegistry(tx)
-		if err != nil {
-			return err
-		}
-		repo := contractModels.GitRepo{
-			ProductID:      &pid,
-			Name:           "tree-reconcile-repo",
-			Provider:       contractModels.GitProviderGeneric,
-			RepoURL:        bareDir,
-			DefaultBranch:  "main",
-			AuthType:       contractModels.GitAuthNone,
-			PlatformRepoID: 3,
-			SourceMode:     contractModels.GitSourceModePlatformShared,
-			SyncStrategy:   contractModels.GitSyncStrategyFetchAndRead,
-			SubsystemSlug:  "billing-core",
-			SyncEnabled:    true,
-		}
-		if err := tx.Create(&repo).Error; err != nil {
-			t.Fatalf("create repo: %v", err)
-		}
+		repo, _, _ := createPoolRepoBundleFile(t, tx, pid, "tree-reconcile-repo", 3, "billing-core", "default", "billing-svc", contractModels.ProtoCategoryBusiness, "svc/alpha.proto", alphaSrc, nil)
 		testutil.BindGovernanceRepo(t, tx, repo, tree.Module.ID)
+		_ = tx.Model(&repo).Update("last_sync_commit", "c1").Error
+		_ = tx.Model(&models.Repository{}).Where("id = ?", repo.PlatformRepoID).Update("service_group", "billing-core").Error
 
-		if _, err := RunFourStagePipeline(ctx, tx, txReg, nil, repo.ID, PipelineOptions{
-			ProductID:          pid,
-			AlreadyLocked:      true,
-			SkipCompile:        true,
-			Branch:             "main",
-			CodesDir:           codesDir,
-			ProtosDir:          protosDir,
-			SharedWriteEnabled: true,
-		}); err != nil {
-			t.Fatalf("RunFourStagePipeline failed: %v", err)
+		mgr := NewProtoTreeManagerForProduct(protosDir, pid)
+		if _, _, err := mgr.ReconcileAll(ctx, tx); err != nil {
+			t.Fatalf("initial ReconcileAll failed: %v", err)
 		}
 
 		subSlug := NormalizeSlug("billing-core", nil, "sub:billing-core", true)
@@ -461,9 +361,6 @@ func TestProtoTree_AtomicSymlinkAndReconcile(t *testing.T) {
 				t.Fatalf("expected .proto-meta.json inside %s: %v", lk, err)
 			}
 		}
-		if _, err := os.Stat(filepath.Join(cleanLink, ".normalize-report.json")); err != nil {
-			t.Fatalf("expected .normalize-report.json in clean tree: %v", err)
-		}
 
 		// 破坏 clean 符号链接，并制造孤儿软链与残留 .tmp 目录
 		_ = os.Remove(cleanLink)
@@ -475,7 +372,6 @@ func TestProtoTree_AtomicSymlinkAndReconcile(t *testing.T) {
 		past := time.Now().Add(-2 * time.Hour)
 		_ = os.Chtimes(staleTmp, past, past)
 
-		mgr := NewProtoTreeManager(protosDir)
 		rebuilt, pruned, err := mgr.ReconcileAll(ctx, tx)
 		if err != nil {
 			t.Fatalf("ReconcileAll failed: %v", err)
@@ -498,49 +394,16 @@ func TestProtoTree_AtomicSymlinkAndReconcile(t *testing.T) {
 func TestAnalyzer_ImportOwners_AmbiguousError_AndExternalCopy(t *testing.T) {
 	db, _ := setupGitClientTestDB(t)
 	ctx := context.Background()
-	codesDir := filepath.Join(t.TempDir(), "codes")
-	protosDir := filepath.Join(t.TempDir(), "protos")
 	tree, verPool := testutil.SeedDefaultPool(t, db, "ADR26_OWNER")
 	pid := tree.Product.ID
 
-	// 场景 A: 两个均声明为 BASE_LIB 的仓库各自提供不同内容的同逻辑路径 shared/types.proto -> IMPORT_AMBIGUOUS
-	bareA := createBareGitRepoWithCommits(t, "main", []map[string]string{
-		{"pg/shared/types.proto": "syntax = \"proto3\";\npackage acme.shared;\nmessage Money { int64 cents = 1; }\n"},
-	})
-	bareB := createBareGitRepoWithCommits(t, "main", []map[string]string{
-		{"pg/shared/types.proto": "syntax = \"proto3\";\npackage acme.shared;\nmessage Money { string amount = 1; }\n"},
-	})
+	srcA := "syntax = \"proto3\";\npackage acme.shared;\nmessage Money { int64 cents = 1; }\n"
+	srcB := "syntax = \"proto3\";\npackage acme.shared;\nmessage Money { string amount = 1; }\n"
 	if err := contractModels.WithPool(db, pid, verPool.ID, func(tx *gorm.DB) error {
-		txReg, err := decoder.NewRegistry(tx)
-		if err != nil {
-			return err
-		}
-		// 场景 B: Repo C 为 BUSINESS 且拷贝了一份与 Repo A 完全相同的 pg/shared/alias_copy.proto（同时 Repo A 也有同一文件），验证 is_external_copy=true
-		repoA := contractModels.GitRepo{ProductID: &pid, Name: "owner-a", Provider: contractModels.GitProviderGeneric, RepoURL: bareA, DefaultBranch: "main", AuthType: contractModels.GitAuthNone, PlatformRepoID: 4, SourceMode: contractModels.GitSourceModePlatformShared, SyncStrategy: contractModels.GitSyncStrategyFetchAndRead, SyncEnabled: true}
-		repoB := contractModels.GitRepo{ProductID: &pid, Name: "owner-b", Provider: contractModels.GitProviderGeneric, RepoURL: bareB, DefaultBranch: "main", AuthType: contractModels.GitAuthNone, PlatformRepoID: 5, SourceMode: contractModels.GitSourceModePlatformShared, SyncStrategy: contractModels.GitSyncStrategyFetchAndRead, SyncEnabled: true}
-		if err := tx.Create(&repoA).Error; err != nil {
-			t.Fatalf("create repoA: %v", err)
-		}
-		if err := tx.Create(&repoB).Error; err != nil {
-			t.Fatalf("create repoB: %v", err)
-		}
+		repoA, bundleA, _ := createPoolRepoBundleFile(t, tx, pid, "owner-a", 4, "shared", "bundle-a", "schema-owner-a", contractModels.ProtoCategoryBaseLib, "shared/types.proto", srcA, nil)
+		repoB, bundleB, _ := createPoolRepoBundleFile(t, tx, pid, "owner-b", 5, "shared", "bundle-b", "schema-owner-b", contractModels.ProtoCategoryBaseLib, "shared/types.proto", srcB, nil)
 		testutil.BindGovernanceRepo(t, tx, repoA, tree.Subsystem.ID)
 		testutil.BindGovernanceRepo(t, tx, repoB, tree.Module.ID)
-		bundleA := contractModels.GitProtoBundle{ProductID: pid, GitRepoID: repoA.ID, BundleName: "bundle-a", TargetSchemaName: "schema-owner-a", Category: contractModels.ProtoCategoryBaseLib, SubdirPath: "pg", IncludeDirsJSON: datatypes.JSON([]byte(`["."]`)), FileGlobsJSON: datatypes.JSON([]byte(`["**/*.proto"]`))}
-		bundleB := contractModels.GitProtoBundle{ProductID: pid, GitRepoID: repoB.ID, BundleName: "bundle-b", TargetSchemaName: "schema-owner-b", Category: contractModels.ProtoCategoryBaseLib, SubdirPath: "pg", IncludeDirsJSON: datatypes.JSON([]byte(`["."]`)), FileGlobsJSON: datatypes.JSON([]byte(`["**/*.proto"]`))}
-		if err := tx.Create(&bundleA).Error; err != nil {
-			t.Fatalf("create bundleA: %v", err)
-		}
-		if err := tx.Create(&bundleB).Error; err != nil {
-			t.Fatalf("create bundleB: %v", err)
-		}
-
-		if _, err := RunFourStagePipeline(ctx, tx, txReg, nil, repoA.ID, PipelineOptions{ProductID: pid, AlreadyLocked: true, SkipCompile: true, Branch: "main", CodesDir: codesDir, ProtosDir: protosDir, SharedWriteEnabled: true}); err != nil {
-			t.Fatalf("sync repoA: %v", err)
-		}
-		if _, err := RunFourStagePipeline(ctx, tx, txReg, nil, repoB.ID, PipelineOptions{ProductID: pid, AlreadyLocked: true, SkipCompile: true, Branch: "main", CodesDir: codesDir, ProtosDir: protosDir, SharedWriteEnabled: true}); err != nil {
-			t.Fatalf("sync repoB: %v", err)
-		}
 
 		// 未指认 owner 前，两个 BASE_LIB 均提供 shared/types.proto，DBProtoSourceProvider 必须返回 *decoder.ImportAmbiguousError
 		provider := decoder.NewDBProtoSourceProviderForProduct(tx, pid)
@@ -583,176 +446,6 @@ func TestAnalyzer_ImportOwners_AmbiguousError_AndExternalCopy(t *testing.T) {
 		entry, err := provider.ResolveProtoSource(ctx, "shared/types.proto")
 		if err != nil || entry == nil || !strings.Contains(string(entry.Content), "int64 cents") {
 			t.Fatalf("expected resolved source from owner-a after arbitration, got err=%v entry=%+v", err, entry)
-		}
-		return nil
-	}); err != nil {
-		t.Fatalf("WithPool: %v", err)
-	}
-}
-
-func TestCompiler_CycleBundleSCC_BlastRadius_ReNormalize_AndDeterminism(t *testing.T) {
-	db, _ := setupGitClientTestDB(t)
-	ctx := context.Background()
-	codesDir := filepath.Join(t.TempDir(), "codes")
-	protosDir := filepath.Join(t.TempDir(), "protos")
-	tree, verPool := testutil.SeedDefaultPool(t, db, "ADR26_SCC")
-	pid := tree.Product.ID
-
-	// Bundle 1 (pg/svc_a) 导入 cyc/b1.proto，Bundle 2 (pg/svc_b) 导入 cyc/a2.proto -> Bundle 级环状强连通分量 {1, 2}，而文件级 DAG 无环！
-	// Bundle 3 (pg/downstream) 导入 cyc/a1.proto -> 依赖下游，验证 blast radius 增量重编与决定性！
-	bareDir := createBareGitRepoWithCommits(t, "main", []map[string]string{
-		{
-			"pg/svc_a/cyc/a1.proto":        "syntax = \"proto3\";\npackage acme.cyc;\nimport \"cyc/b1.proto\";\nmessage A1 { B1 b = 1; }\n",
-			"pg/svc_a/cyc/a2.proto":        "syntax = \"proto3\";\npackage acme.cyc;\nmessage A2 { string tag = 1; }\n",
-			"pg/svc_b/cyc/b1.proto":        "syntax = \"proto3\";\npackage acme.cyc;\nimport \"cyc/a2.proto\";\nmessage B1 { A2 a = 1; }\n",
-			"pg/downstream/consumer.proto": "syntax = \"proto3\";\npackage acme.consumer;\nimport \"cyc/a1.proto\";\nmessage ConsReq { acme.cyc.A1 a = 1; }\n",
-		},
-	})
-
-	downBare := createBareGitRepoWithCommits(t, "main", []map[string]string{
-		{"pg/ext_consumer.proto": "syntax = \"proto3\";\npackage acme.ext;\nimport \"cyc/a1.proto\";\nmessage ExtReq { acme.cyc.A1 a = 1; }\n"},
-	})
-
-	if err := contractModels.WithPool(db, pid, verPool.ID, func(tx *gorm.DB) error {
-		txReg, err := decoder.NewRegistry(tx)
-		if err != nil {
-			return err
-		}
-		repo := contractModels.GitRepo{
-			ProductID:      &pid,
-			Name:           "scc-blast-repo",
-			Provider:       contractModels.GitProviderGeneric,
-			RepoURL:        bareDir,
-			DefaultBranch:  "main",
-			AuthType:       contractModels.GitAuthNone,
-			PlatformRepoID: 6,
-			SourceMode:     contractModels.GitSourceModePlatformShared,
-			SyncStrategy:   contractModels.GitSyncStrategyFetchAndRead,
-			SyncEnabled:    true,
-		}
-		if err := tx.Create(&repo).Error; err != nil {
-			t.Fatalf("create repo: %v", err)
-		}
-		testutil.BindGovernanceRepo(t, tx, repo, tree.Subsystem.ID)
-		b1 := contractModels.GitProtoBundle{ProductID: pid, GitRepoID: repo.ID, BundleName: "svc-a", TargetSchemaName: "schema-svc-a", Category: contractModels.ProtoCategoryBaseLib, SubdirPath: "pg/svc_a", IncludeDirsJSON: datatypes.JSON([]byte(`["."]`)), FileGlobsJSON: datatypes.JSON([]byte(`["**/*.proto"]`))}
-		b2 := contractModels.GitProtoBundle{ProductID: pid, GitRepoID: repo.ID, BundleName: "svc-b", TargetSchemaName: "schema-svc-b", Category: contractModels.ProtoCategoryBaseLib, SubdirPath: "pg/svc_b", IncludeDirsJSON: datatypes.JSON([]byte(`["."]`)), FileGlobsJSON: datatypes.JSON([]byte(`["**/*.proto"]`))}
-		b3 := contractModels.GitProtoBundle{ProductID: pid, GitRepoID: repo.ID, BundleName: "downstream", TargetSchemaName: "schema-downstream", Category: contractModels.ProtoCategoryBusiness, SubdirPath: "pg/downstream", IncludeDirsJSON: datatypes.JSON([]byte(`["."]`)), FileGlobsJSON: datatypes.JSON([]byte(`["**/*.proto"]`))}
-		for _, bp := range []*contractModels.GitProtoBundle{&b1, &b2, &b3} {
-			if err := tx.Create(bp).Error; err != nil {
-				t.Fatalf("create bundle: %v", err)
-			}
-		}
-
-		// 验证 ComputeBundleSCCs 将 {b1, b2} 合并为同一 SCC
-		sccs := ComputeBundleSCCs([]uint64{b1.ID, b2.ID, b3.ID}, FileDependencyGraph{
-			FileBundle: map[string]uint64{
-				"cyc/a1.proto":   b1.ID,
-				"cyc/a2.proto":   b1.ID,
-				"cyc/b1.proto":   b2.ID,
-				"consumer.proto": b3.ID,
-			},
-			ForwardEdges: map[string]map[string]struct{}{
-				"cyc/a1.proto":   {"cyc/b1.proto": {}},
-				"cyc/b1.proto":   {"cyc/a2.proto": {}},
-				"consumer.proto": {"cyc/a1.proto": {}},
-			},
-		})
-		foundCycleSCC := false
-		for _, scc := range sccs {
-			if len(scc) == 2 {
-				foundCycleSCC = true
-			}
-		}
-		if !foundCycleSCC {
-			t.Fatalf("expected ComputeBundleSCCs to coalesce cyclic bundles {b1, b2}, got %+v", sccs)
-		}
-
-		res, err := RunFourStagePipeline(ctx, tx, txReg, nil, repo.ID, PipelineOptions{
-			ProductID:          pid,
-			AlreadyLocked:      true,
-			Branch:             "main",
-			CodesDir:           codesDir,
-			ProtosDir:          protosDir,
-			SharedWriteEnabled: true,
-		})
-		if err != nil {
-			t.Fatalf("RunFourStagePipeline failed: %v", err)
-		}
-		if len(res.BundleResults) != 3 {
-			t.Fatalf("expected 3 compiled bundles, got %d", len(res.BundleResults))
-		}
-		for _, br := range res.BundleResults {
-			if br.CompileError != "" || br.CompiledSchemaID == nil || *br.CompiledSchemaID == 0 {
-				t.Fatalf("expected bundle %s compiled cleanly, got %+v", br.BundleName, br)
-			}
-		}
-
-		// 另建下游仓库消费 cyc/a1.proto 并验证 ReNormalizeRepo 与 BlastRadius
-		extRepo := contractModels.GitRepo{ProductID: &pid, Name: "ext-consumer-repo", Provider: contractModels.GitProviderGeneric, RepoURL: downBare, DefaultBranch: "main", AuthType: contractModels.GitAuthNone, PlatformRepoID: 7, SourceMode: contractModels.GitSourceModePlatformShared, SyncStrategy: contractModels.GitSyncStrategyFetchAndRead, SyncEnabled: true}
-		if err := tx.Create(&extRepo).Error; err != nil {
-			t.Fatalf("create extRepo: %v", err)
-		}
-		testutil.BindGovernanceRepo(t, tx, extRepo, tree.Module.ID)
-		if _, err := RunFourStagePipeline(ctx, tx, txReg, nil, extRepo.ID, PipelineOptions{
-			ProductID:          pid,
-			AlreadyLocked:      true,
-			SkipCompile:        true,
-			Branch:             "main",
-			CodesDir:           codesDir,
-			ProtosDir:          protosDir,
-			SharedWriteEnabled: true,
-		}); err != nil {
-			t.Fatalf("sync extRepo failed: %v", err)
-		}
-
-		// 推送 upstream 新提交变更 cyc/a1.proto 并触发影响面下游重编，再验证 ReNormalizeRepo 无网络重跑且确定性
-		pushMoreCommitToBareRepo(t, bareDir, "main", map[string]string{
-			"pg/svc_a/cyc/a1.proto":        "syntax = \"proto3\";\npackage acme.cyc;\nimport \"cyc/b1.proto\";\nmessage A1 { B1 b = 1; string trace_id = 2; }\n",
-			"pg/svc_a/cyc/a2.proto":        "syntax = \"proto3\";\npackage acme.cyc;\nmessage A2 { string tag = 1; }\n",
-			"pg/svc_b/cyc/b1.proto":        "syntax = \"proto3\";\npackage acme.cyc;\nimport \"cyc/a2.proto\";\nmessage B1 { A2 a = 1; }\n",
-			"pg/downstream/consumer.proto": "syntax = \"proto3\";\npackage acme.consumer;\nimport \"cyc/a1.proto\";\nmessage ConsReq { acme.cyc.A1 a = 1; }\n",
-		})
-		blastRes, err := RunFourStagePipeline(ctx, tx, txReg, nil, repo.ID, PipelineOptions{
-			ProductID:          pid,
-			AlreadyLocked:      true,
-			Branch:             "main",
-			CodesDir:           codesDir,
-			ProtosDir:          protosDir,
-			SharedWriteEnabled: true,
-			TriggerBlastRadius: true,
-		})
-		if err != nil {
-			t.Fatalf("RunFourStagePipeline blast update failed: %v", err)
-		}
-		if len(blastRes.BlastRadiusBundleIDs) == 0 {
-			t.Fatalf("expected downstream BlastRadiusBundleIDs triggered after upstream proto mutation")
-		}
-
-		reRes1, err := ReNormalizeRepo(ctx, tx, txReg, nil, repo.ID, PipelineOptions{
-			ProductID:          pid,
-			AlreadyLocked:      true,
-			SkipCompile:        true,
-			CodesDir:           codesDir,
-			ProtosDir:          protosDir,
-			TriggerBlastRadius: false,
-		})
-		if err != nil {
-			t.Fatalf("ReNormalizeRepo #1 failed: %v", err)
-		}
-
-		reRes2, err := ReNormalizeRepo(ctx, tx, txReg, nil, repo.ID, PipelineOptions{
-			ProductID:          pid,
-			AlreadyLocked:      true,
-			SkipCompile:        true,
-			CodesDir:           codesDir,
-			ProtosDir:          protosDir,
-			TriggerBlastRadius: false,
-		})
-		if err != nil {
-			t.Fatalf("ReNormalizeRepo #2 failed: %v", err)
-		}
-		if reRes1.NormalizedCount != reRes2.NormalizedCount {
-			t.Fatalf("expected deterministic NormalizedCount: %d vs %d", reRes1.NormalizedCount, reRes2.NormalizedCount)
 		}
 		return nil
 	}); err != nil {
@@ -857,7 +550,7 @@ func TestMRGate_NormalizerConsistency(t *testing.T) {
 }
 
 func TestSyncScheduler_SingleflightAndLocalCacheOnly(t *testing.T) {
-	db, reg := setupGitClientTestDB(t)
+	db, _ := setupGitClientTestDB(t)
 	ctx := context.Background()
 	codesDir := filepath.Join(t.TempDir(), "codes")
 	protosDir := filepath.Join(t.TempDir(), "protos")
@@ -919,25 +612,6 @@ func TestSyncScheduler_SingleflightAndLocalCacheOnly(t *testing.T) {
 	cfg.Storage.ProtosDir = protosDir
 	cfg.Storage.SharedWriteEnabled = false // 默认只读隔离模式 -> 强制 LOCAL_CACHE_ONLY
 	cfg.ProtoCollect.SyncConcurrency = 2
-
-	sched := NewSyncScheduler(db, reg, nil, &cfg)
-
-	var wg sync.WaitGroup
-	errs := make([]error, 4)
-	for i := 0; i < 4; i++ {
-		wg.Add(1)
-		go func(idx int) {
-			defer wg.Done()
-			_, errs[idx] = sched.TriggerRepoSync(ctx, gitRepo.ID, PipelineOptions{Branch: "main"})
-		}(i)
-	}
-	wg.Wait()
-
-	for i := 0; i < 4; i++ {
-		if !errors.Is(errs[i], contractModels.ErrVersionConflict) {
-			t.Fatalf("retired TriggerRepoSync[%d] should return ErrVersionConflict, got %v", i, errs[i])
-		}
-	}
 
 	job, err := RunVersionCollection(ctx, db, cfg.Storage, SyncAllRequest{
 		ProductID:   pid,

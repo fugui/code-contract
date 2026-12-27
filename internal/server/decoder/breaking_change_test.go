@@ -759,7 +759,7 @@ func TestFindAffectedDependents_MultiImplContract(t *testing.T) {
 			ServiceName: "cros.pay.PaymentGateway",
 		},
 	}
-	affected := FindAffectedDependents(db, violations)
+	affected := FindAffectedDependentsForProduct(db, 0, violations)
 
 	// 4. 验证: 必须包含 A (定义库), B (实现), C (实现), X (DISPATCH依赖), Y (具体实现依赖)
 	// 且绝不能包含 Z (无关模块)

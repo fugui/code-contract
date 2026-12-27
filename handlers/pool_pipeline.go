@@ -27,6 +27,19 @@ var versionActions = map[string]string{
 	"proto-pipeline/publish-runs/:runId/approve-breaking": "APPROVE", "proto-pipeline/publish-runs/:runId/confirm": "CONFIRM", "proto-pipeline/publish-runs/:runId/cancel": "CANCEL",
 }
 
+// poolPipelineEndpoint 显式绑定版本流水线 POST 路由。正常请求由 poolScopeMiddleware 在解析资源版本后直接交 handlePoolPipeline 执行；
+// 若在无数据库（如纯路由守卫单测）场景直达该处理器，安全返回 503。
+func poolPipelineEndpoint(action string) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		if models.DB == nil {
+			c.JSON(http.StatusServiceUnavailable, gin.H{"error": "数据库未初始化"})
+			return
+		}
+		path := strings.TrimPrefix(c.FullPath(), "/api/")
+		handlePoolPipeline(c, models.DB.WithContext(c.Request.Context()), GetProductID(c), 0, path, action)
+	}
+}
+
 type poolPipelineRequest struct {
 	gitclient.SyncAllRequest
 	FromStage      string                         `json:"from_stage"`

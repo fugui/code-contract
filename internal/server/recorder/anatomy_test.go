@@ -68,7 +68,7 @@ func TestBuildPacketAnatomy_EmptySlicesSerializeAsJSONArray(t *testing.T) {
 		copy(comm.Magic[:], []byte(crosrpc.MagicPrefix))
 		raw := comm.Marshal()
 
-		side, err := BuildSingleFrameSide(raw, false, false, false, 1, nil)
+		side, err := BuildSingleFrameSideForProduct(0, raw, false, false, false, 1, nil)
 		if err != nil {
 			t.Fatalf("BuildSingleFrameSide failed: %v", err)
 		}
@@ -102,7 +102,7 @@ func TestBuildPacketAnatomy_EmptySlicesSerializeAsJSONArray(t *testing.T) {
 	})
 
 	t.Run("short comm head (<24B) and empty raw bytes still serialize segments and hex lines as []", func(t *testing.T) {
-		side, err := BuildSingleFrameSide([]byte{1, 2, 3}, false, false, false, 1, nil)
+		side, err := BuildSingleFrameSideForProduct(0, []byte{1, 2, 3}, false, false, false, 1, nil)
 		if err == nil && side != nil {
 			rawJSON, marshalErr := json.Marshal(side)
 			if marshalErr != nil {
@@ -212,7 +212,7 @@ func TestBuildPacketAnatomy_MngHandshakeAndControlFrames(t *testing.T) {
 		copy(comm.Magic[:], []byte(crosrpc.MagicPrefix))
 		raw := append(comm.Marshal(), make([]byte, 32)...)
 
-		side, err := BuildSingleFrameSide(raw, false, false, false, 1, nil)
+		side, err := BuildSingleFrameSideForProduct(0, raw, false, false, false, 1, nil)
 		if err != nil {
 			t.Fatalf("BuildSingleFrameSide failed: %v", err)
 		}

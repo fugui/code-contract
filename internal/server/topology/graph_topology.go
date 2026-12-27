@@ -180,11 +180,6 @@ func classifyModuleEdgeProcessKind(srcAPs, dstAPs []uint64) (string, []uint64) {
 	return EdgeKindHybridProcess, shared
 }
 
-// BuildTopologyGraph 构建全系统分层复合架构拓扑图 (默认 product_id=0)
-func BuildTopologyGraph(db *gorm.DB, view string, envAgentIDs ...uint64) (*TopologyGraphDTO, error) {
-	return BuildTopologyGraphForProduct(db, 0, view, envAgentIDs...)
-}
-
 // BuildTopologyGraphForProduct 按 product_id 隔离构建分层复合架构拓扑图 (支持 LOGICAL / PHYSICAL 视角)。
 func BuildTopologyGraphForProduct(db *gorm.DB, productID uint, view string, envAgentIDs ...uint64) (*TopologyGraphDTO, error) {
 	var envAgentID uint64

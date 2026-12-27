@@ -200,15 +200,6 @@ type goldenSuiteItemRow struct {
 	RawRspPacket []byte `gorm:"column:raw_rsp_packet"`
 }
 
-// MatchGoldenSamples 匹配 ACTIVE 状态的黄金测试集样本并解码为可读 JSON（默认 product_id=0）
-func MatchGoldenSamples(
-	db *gorm.DB,
-	serviceName, operation string,
-	reqDesc, rspDesc protoreflect.MessageDescriptor,
-) []GoldenSampleDTO {
-	return MatchGoldenSamplesForProduct(db, 0, serviceName, operation, reqDesc, rspDesc)
-}
-
 // MatchGoldenSamplesForProduct 按 product_id 隔离匹配 ACTIVE 状态的黄金测试集样本
 func MatchGoldenSamplesForProduct(
 	db *gorm.DB,

@@ -82,11 +82,6 @@ type BaselineReportDTO struct {
 	Repos             []BaselineReportRepoItem `json:"repos"`
 }
 
-// GenerateBaselineReport 生成现网基线报告（默认 product_id=0）。
-func GenerateBaselineReport(ctx context.Context, db *gorm.DB) (*BaselineReportDTO, error) {
-	return GenerateBaselineReportForProduct(ctx, db, 0)
-}
-
 // GenerateBaselineReportForProduct 按 product_id 生成现网白名单文件数、语法通过率、试编译通过率与错误类型分布报告。
 func GenerateBaselineReportForProduct(ctx context.Context, db *gorm.DB, productID uint) (*BaselineReportDTO, error) {
 	if db == nil {
@@ -234,11 +229,6 @@ type ArchAssignmentSuggestionDTO struct {
 	RecommendedModule      string  `json:"recommended_module,omitempty"`
 	Confidence             string  `json:"confidence"` // HIGH | MEDIUM | LOW
 	Reason                 string  `json:"reason"`
-}
-
-// SuggestArchAssignments 推荐架构 Subsystem / Module 归属（默认 product_id=0）。
-func SuggestArchAssignments(ctx context.Context, db *gorm.DB) ([]ArchAssignmentSuggestionDTO, error) {
-	return SuggestArchAssignmentsForProduct(ctx, db, 0)
 }
 
 // SuggestArchAssignmentsForProduct 按 product_id 隔离结合 platform repositories 的 service_group 与 owner 推荐架构 Subsystem / Module 归属。

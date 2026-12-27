@@ -5,12 +5,46 @@ import (
 	"errors"
 	"log"
 	"slices"
+	"sync"
 	"time"
 
 	"code-contract/internal/server/versions"
 	"code-contract/models"
 	"gorm.io/gorm"
 )
+
+var (
+	globalMRMergeMu       sync.RWMutex
+	globalMRMergeSched    *SyncScheduler
+	globalMRMergeDebounce = 300 * time.Second
+)
+
+// InitGlobalMRMergeScheduler 绑定统一的版本流水线调度器，供 MR 合入事件通过 EnqueueVersion 入队，消除新旧双轨调度。
+func InitGlobalMRMergeScheduler(sched *SyncScheduler, debounce time.Duration) {
+	if debounce <= 0 {
+		debounce = 300 * time.Second
+	}
+	globalMRMergeMu.Lock()
+	globalMRMergeSched = sched
+	globalMRMergeDebounce = debounce
+	globalMRMergeMu.Unlock()
+}
+
+// EnqueueGlobalMRMergeVersion 将 MR 合入目标池统一投递至 SyncScheduler.EnqueueVersion（按 VersionID 去重去抖）。
+func EnqueueGlobalMRMergeVersion(target VersionTarget) bool {
+	if target.ProductID == 0 || target.VersionID == 0 {
+		return false
+	}
+	globalMRMergeMu.RLock()
+	sched := globalMRMergeSched
+	delay := globalMRMergeDebounce
+	globalMRMergeMu.RUnlock()
+	if sched == nil {
+		return false
+	}
+	sched.EnqueueVersion(target, models.PipelineTriggerMRMerge, delay)
+	return true
+}
 
 type VersionTarget struct {
 	ProductID      uint   `json:"product_id"`

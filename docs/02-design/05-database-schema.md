@@ -1926,7 +1926,7 @@ func (MigrationBackup) TableName() string { return config.TablePrefix + "mig_bac
 
 ## 20. ADR-43 事件归属与快照边界
 
-沿用现有表。绑定由 [ContractEventBinding](../../models/contract_event.go) 定义，唯一索引见 [db.go](../../models/db.go)，分区事件列见 [EventPartitionManager](../../models/event_partition_manager.go)。
+沿用现有表。绑定由 [ContractEventBinding](../../models/contract_event.go) 定义，唯一索引见 [db.go](../../models/db.go)，分区事件列见 [EventPartitionManager](../../models/daily_partition_manager.go)。
 
 | 表 | 字段或约束 | 含义 |
 | --- | --- | --- |

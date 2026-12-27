@@ -30,11 +30,6 @@ func isCtxErr(err error) bool {
 	return errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded)
 }
 
-// LoadExtraActiveFiles 加载除指定 Schema 外的其余活跃 ProtoSchema 描述集以辅助跨文件类型解析（默认 product_id=0）
-func LoadExtraActiveFiles(db *gorm.DB, excludeSchemaID uint64) []*protoregistry.Files {
-	return loadCachedActiveFiles(db, excludeSchemaID, 0)
-}
-
 // LoadExtraActiveFilesForProduct 按 product_id 加载其余活跃 ProtoSchema 描述集以辅助跨文件类型解析
 func LoadExtraActiveFilesForProduct(db *gorm.DB, productID uint, excludeSchemaID uint64) []*protoregistry.Files {
 	return loadCachedActiveFiles(db, excludeSchemaID, productID)
@@ -1139,11 +1134,6 @@ func parentServiceOfMethod(methodFullName string) string {
 	return methodFullName[:idx]
 }
 
-// GetServiceDocDetail 查询单服务的完整活体文档详情（默认 product_id=0）
-func GetServiceDocDetail(db *gorm.DB, serviceName string, schemaID *uint64) (*ProtoServiceDocDetailDTO, error) {
-	return GetServiceDocDetailForProduct(db, 0, serviceName, schemaID)
-}
-
 // GetServiceDocDetailForProduct 按 product_id 隔离查询单服务的完整活体文档详情、黄金样本、Enum 字典与 ADR-16 血缘矩阵
 func GetServiceDocDetailForProduct(db *gorm.DB, productID uint, serviceName string, schemaID *uint64) (*ProtoServiceDocDetailDTO, error) {
 	return getServiceDocDetailForProduct(db, productID, serviceName, schemaID, nil)
@@ -1493,15 +1483,6 @@ func getServiceDocDetailForProduct(
 	}, nil
 }
 
-// AggregateServiceGoldenCoverage 计算服务黄金覆盖率（默认 product_id=0）
-func AggregateServiceGoldenCoverage(
-	db *gorm.DB,
-	serviceName string,
-	totalMethods int,
-) (*ServiceGoldenCoverageDTO, map[string]string, error) {
-	return AggregateServiceGoldenCoverageForProduct(db, 0, serviceName, totalMethods)
-}
-
 // AggregateServiceGoldenCoverageForProduct 按 product_id 隔离计算服务黄金覆盖率与方法最近权威回归态
 func AggregateServiceGoldenCoverageForProduct(
 	db *gorm.DB,
@@ -1725,11 +1706,6 @@ func collectReferencedFromFields(
 			collectReferencedFromFields(f.Children, enumByFull, msgByFull, reg, outEnums, outMsgs)
 		}
 	}
-}
-
-// ResolveServiceLineage 查询服务的 ADR-16 血缘（默认 product_id=0）
-func ResolveServiceLineage(db *gorm.DB, serviceName string) ServiceContractLineageDTO {
-	return ResolveServiceLineageForProduct(db, 0, serviceName)
 }
 
 // ResolveServiceLineageForProduct 按 product_id 隔离查询服务的 ADR-16 公共契约定义方、多实现模块及下游依赖消费方

@@ -1,14 +1,10 @@
 import { describe, it, expect, vi } from 'vitest';
 import { renderToString } from 'react-dom/server';
 import { StaticRouter } from 'react-router-dom/server';
-import { SchemaPoolSummaryBar } from '../pages/ProtoSchemaWorkbenchPage/SchemaPoolSummaryBar';
 import { SchemaAssetLedgerTable } from '../pages/ProtoSchemaWorkbenchPage/SchemaAssetLedgerTable';
-import { SchemaConflictContent } from '../pages/ProtoSchemaWorkbenchPage/SchemaConflictModal';
 import { SchemaAssetInspectContent } from '../pages/ProtoSchemaWorkbenchPage/SchemaAssetInspectDrawer';
 import type {
-  ProtoPoolSummaryDTO,
   ProtoSchemaLedgerItemDTO,
-  ConflictOrBrokenResponse,
 } from '../types';
 
 vi.mock('../utils/toast', () => ({
@@ -69,17 +65,6 @@ vi.mock('../api/schema', () => ({
 }));
 
 describe('SchemaAssetLedgerWorkbench Suite (M11-P3)', () => {
-  const mockPoolSummary: ProtoPoolSummaryDTO = {
-    active_schema_count: 12,
-    active_base_lib_count: 2,
-    active_service_count: 28,
-    active_operation_count: 156,
-    claimed_service_count: 25,
-    orphan_service_count: 3,
-    claimed_ratio: 0.89,
-    unresolved_dep_count: 1,
-  };
-
   const mockLedgerItems: ProtoSchemaLedgerItemDTO[] = [
     {
       id: 10,
@@ -175,29 +160,6 @@ describe('SchemaAssetLedgerWorkbench Suite (M11-P3)', () => {
     },
   ];
 
-  it('renders SchemaPoolSummaryBar metrics and warning badges', () => {
-    const html = renderToString(<SchemaPoolSummaryBar summary={mockPoolSummary} />);
-
-    // 1. 验证全局描述集与基础库数量展示
-    expect(html).toContain('12');
-    expect(html).toContain('个 (.pb)');
-    expect(html).toContain('2');
-    expect(html).toContain('个基础库');
-
-    // 2. 验证契约规模与认领率
-    expect(html).toContain('28');
-    expect(html).toContain('156');
-    expect(html).toContain('89%');
-
-    // 3. 验证未解析依赖与孤儿服务告警徽章
-    expect(html).toContain('1 项缺失外部依赖');
-    expect(html).toContain('3 个未认领服务');
-
-    // 4. ADR-29 清理手传/直编自闭环入口后，提示统一由契约流水线发布生效
-    expect(html).not.toContain('上传描述集 (.pb)');
-    expect(html).toContain('由契约流水线统一编译发布生效');
-  });
-
   it('renders SchemaAssetLedgerTable category tabs, badges and operations', () => {
     const html = renderToString(
       <StaticRouter location="/">
@@ -239,60 +201,6 @@ describe('SchemaAssetLedgerWorkbench Suite (M11-P3)', () => {
     // 4. 验证操作按钮（ADR-29 已移除手传新版入口，保留透视查看）
     expect(html).toContain('🔍 透视');
     expect(html).not.toContain('⬆️ 新版');
-  });
-
-  it('renders SchemaConflictModal for 409 method overlap conflict', () => {
-    const conflictData: ConflictOrBrokenResponse = {
-      error: '描述集方法定义与当前生效池发生冲突',
-      conflicts: [
-        {
-          service_name: 'trade.OrderService',
-          operation: 'CreateOrder',
-          conflict_schema_name: 'legacy-trade',
-          conflict_version: 1,
-        },
-      ],
-    };
-
-    const html = renderToString(
-      <SchemaConflictContent
-        onClose={vi.fn()}
-        conflictData={conflictData}
-      />
-    );
-
-    expect(html).toContain('冲突方法列表');
-    expect(html).toContain('trade.OrderService');
-    expect(html).toContain('CreateOrder');
-    expect(html).toContain('legacy-trade');
-    expect(html).toContain('v1');
-    expect(html).toContain('我知道了');
-  });
-
-  it('renders SchemaConflictModal for 409 broken dependent closure', () => {
-    const brokenData: ConflictOrBrokenResponse = {
-      error: '停用基础库导致下游依赖闭包破坏',
-      broken_dependents: [
-        {
-          schema_id: 20,
-          schema_name: 'trade-service',
-          version: 2,
-          reason: '无法解析基础消息 [common.BaseHeader]',
-        },
-      ],
-    };
-
-    const html = renderToString(
-      <SchemaConflictContent
-        onClose={vi.fn()}
-        conflictData={brokenData}
-      />
-    );
-
-    expect(html).toContain('受影响破坏的下游描述集');
-    expect(html).toContain('trade-service');
-    expect(html).toContain('v2');
-    expect(html).toContain('无法解析基础消息 [common.BaseHeader]');
   });
 
   it('renders SchemaAssetInspectDrawer tabs and metadata', () => {

@@ -240,18 +240,6 @@ func packetAnatomy(record *models.RpcRecord, dec *decoder.Registry) (*PacketAnat
 	return dto, nil
 }
 
-// BuildSingleFrameSide 组装单侧报文（请求侧或应答侧）四段式完整解剖
-func BuildSingleFrameSide(
-	raw []byte,
-	isTruncated bool,
-	isReplayable bool,
-	isRsp bool,
-	segCount int,
-	dec *decoder.Registry,
-) (*FrameSideAnatomyDTO, error) {
-	return buildSingleFrameSide(0, raw, isTruncated, isReplayable, isRsp, segCount, dec, nil)
-}
-
 // BuildSingleFrameSideForProduct 按产品隔离的 Proto 注册池组装单侧报文四段式完整解剖。
 func BuildSingleFrameSideForProduct(
 	productID uint,

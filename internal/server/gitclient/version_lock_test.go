@@ -5,6 +5,7 @@ import (
 	"errors"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"code-contract/config"
 	"code-contract/internal/testutil"
@@ -30,6 +31,11 @@ func TestVersionPipelineLock(t *testing.T) {
 	SetActivePipelineLockJobID(5, 7, 11)
 	if _, err := TryAcquirePipelineLock(ctx, db, holder); !errors.Is(err, ErrPipelineLocked) {
 		t.Fatal(err)
+	} else {
+		var lockErr *PipelineLockError
+		if !errors.As(err, &lockErr) || lockErr.Holder == nil || lockErr.Holder.JobID != 5 {
+			t.Fatalf("PipelineLockError holder mismatch: %+v", lockErr)
+		}
 	}
 	if GetActivePipelineLockHolder(7, 11).JobID != 5 || GetActivePipelineLockHolder(7, 10).JobID != 0 {
 		t.Fatal("任务进度串池")
@@ -38,6 +44,28 @@ func TestVersionPipelineLock(t *testing.T) {
 	st := config.StorageSection{ProtosDir: root}
 	if got := st.GetVersionProtosDir(7, 10); got != filepath.Join(root, "products", "7", "versions", "10") {
 		t.Fatal(got)
+	}
+}
+
+func TestEnqueueGlobalMRMergeVersion_CoalescesByVersionID(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	sched := NewSyncScheduler(nil, nil, nil, &config.AppConfig)
+	sched.queueMu.Lock()
+	sched.root = ctx
+	sched.queueMu.Unlock()
+	InitGlobalMRMergeScheduler(sched, time.Hour)
+	defer InitGlobalMRMergeScheduler(nil, 0)
+
+	target := VersionTarget{ProductID: 1, VersionID: 42, PlatformRepoID: 100, RepoID: 7}
+	if !EnqueueGlobalMRMergeVersion(target) || !EnqueueGlobalMRMergeVersion(target) || !EnqueueGlobalMRMergeVersion(target) {
+		t.Fatalf("expected EnqueueGlobalMRMergeVersion to return true")
+	}
+	if got := sched.PendingVersions(); got != 1 {
+		t.Fatalf("expected coalesced pending versions = 1, got %d", got)
+	}
+	if EnqueueGlobalMRMergeVersion(VersionTarget{ProductID: 1, VersionID: 0}) {
+		t.Fatalf("expected zero VersionID target to be rejected")
 	}
 }
 

@@ -784,7 +784,7 @@ func TestPacketAnatomy_MapsTransportProto4ToMesh(t *testing.T) {
 	raw := buildCrosReqFrame(1001, crosrpc.ReqTypeSync, "com.mesh.Service", "Op", []byte("payload"))
 	raw[7] = crosrpc.TransportMesh // 4
 
-	dto, err := BuildSingleFrameSide(raw, false, true, false, 1, nil)
+	dto, err := BuildSingleFrameSideForProduct(0, raw, false, true, false, 1, nil)
 	if err != nil {
 		t.Fatalf("BuildSingleFrameSide failed: %v", err)
 	}

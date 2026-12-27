@@ -76,11 +76,6 @@ func DefaultPresetTemplates() []NoiseRulePresetDTO {
 	}
 }
 
-// LoadEffectiveNoiseConfig 读取全局基线设置规则与台账标记（默认 product_id=0）
-func LoadEffectiveNoiseConfig(ctx context.Context, db *gorm.DB) (*EffectiveNoiseConfigDTO, error) {
-	return LoadEffectiveNoiseConfigForProduct(ctx, db, 0)
-}
-
 // LoadEffectiveNoiseConfigForProduct 读取平台基线 + 产品专属覆写（product.<id>.noise_service_rules）+ 本产品服务台账标记并合并生成 SSOT 生效规则
 func LoadEffectiveNoiseConfigForProduct(ctx context.Context, db *gorm.DB, productID uint) (*EffectiveNoiseConfigDTO, error) {
 	dto := &EffectiveNoiseConfigDTO{

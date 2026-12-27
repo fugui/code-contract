@@ -422,11 +422,6 @@ func (idx *ProtoMatchIndex) disambiguateTier1cWithHint(matches []string, hint *P
 	return "", ""
 }
 
-// ExpandProtoToRuntimeServiceNames 将输入的 .pb 全限定契约名或服务名展开为关联的运行期实例服务名集合 (ADR-34 G-16/G-17)
-func ExpandProtoToRuntimeServiceNames(ctx context.Context, db *gorm.DB, rawName string) ([]string, error) {
-	return ExpandProtoToRuntimeServiceNamesForProduct(ctx, db, 0, rawName)
-}
-
 // ExpandProtoToRuntimeServiceNamesForProduct 按 product_id 展开关联运行期实例服务名集合。
 func ExpandProtoToRuntimeServiceNamesForProduct(ctx context.Context, db *gorm.DB, productID uint, rawName string) ([]string, error) {
 	trimmed := strings.TrimSpace(rawName)

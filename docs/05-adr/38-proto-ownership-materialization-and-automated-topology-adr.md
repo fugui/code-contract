@@ -321,7 +321,7 @@ type ProtoMatchSupplyHint struct {
 
 | 模块 / 文件 | 现有行为 | 改造后自动化行为 |
 | :--- | :--- | :--- |
-| [`internal/server/gitclient/pool_reconciler.go`](../../internal/server/gitclient/pool_reconciler.go)<br>[`internal/server/gitclient/workspace_publisher.go`](../../internal/server/gitclient/workspace_publisher.go) | Stage C+ / Stage ④ 结束后不计算模块归属，重复冲突未转工单 | 末尾自动触发 `ReconcileProtoFileOwnership`，并产出未豁免跨仓重复供给侦测结果 |
+| [`internal/server/gitclient/pool_reconciler.go`](../../internal/server/gitclient/pool_reconciler.go)<br>[`internal/server/gitclient/version_publish.go`](../../internal/server/gitclient/version_publish.go) | Stage C+ / Stage ④ 结束后不计算模块归属，重复冲突未转工单 | 末尾自动触发 `ReconcileProtoFileOwnership`，并产出未豁免跨仓重复供给侦测结果 |
 | [`internal/server/topology/arch_reconciler.go`](../../internal/server/topology/arch_reconciler.go) | 巡检 `architecture_elements` 仅校验删/改型/跨产品 | 对比 `(repo_id, subdirectory)` 与 `GitRepo.SubsystemElementID` 变更，自动增量触发 `ReconcileProtoFileOwnership` |
 | [`internal/server/topology/proto_match.go`](../../internal/server/topology/proto_match.go) | `Match` 仅靠静态名字与可选 `recOps` 指纹 | 新增 `MatchWithHint`，在 Tier 1c 冲突时结合 `SupplyHint` 分层交集消歧升格 `EXACT` |
 | [`internal/server/topology/binding_recommendation.go`](../../internal/server/topology/binding_recommendation.go) | 通道 3 现场联查 4 张表重算 `(repo_id, subdir)` 匹配 | 删除现场重算代码，直读 `ProtoFile.owner_element_id`（严禁消费 `MATCHED_SUBSYSTEM_FALLBACK`）；支持高置信唯一自动落定 `ModuleProcessBinding` |

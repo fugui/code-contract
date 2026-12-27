@@ -2041,11 +2041,6 @@ func (r *Registry) DeleteSchemaVersion(schemaID uint64) (*models.ProtoSchema, er
 	return &schema, nil
 }
 
-// DetectBreakingChangesAgainstActive 对比指定描述集名称的当前生效版本与候选描述集二进制（默认 product_id=0）
-func (r *Registry) DetectBreakingChangesAgainstActive(name string, candidateBytes []byte) ([]BreakingRuleViolation, error) {
-	return r.DetectBreakingChangesAgainstActiveForProduct(0, name, candidateBytes)
-}
-
 // DetectBreakingChangesAgainstActiveForProduct 按 product_id 隔离对比当前生效版本与候选描述集二进制
 func (r *Registry) DetectBreakingChangesAgainstActiveForProduct(productID uint, name string, candidateBytes []byte) ([]BreakingRuleViolation, error) {
 	var active models.ProtoSchema
@@ -2073,11 +2068,6 @@ func (r *Registry) DetectBreakingChangesAgainstActiveForProduct(productID uint, 
 
 func stripDecoderPIDSuffix(serviceName string) string {
 	return agentproto.StripRuntimePIDSuffix(serviceName)
-}
-
-// LookupOperation 检索已编译生效的接口元数据（默认 product_id=0）
-func (r *Registry) LookupOperation(serviceName, operation string) *CompiledOperation {
-	return r.LookupOperationForProduct(0, serviceName, operation)
 }
 
 // LookupOperationForProduct 按 product_id 检索指定产品池中已编译生效的接口元数据
@@ -2151,11 +2141,6 @@ func (r *Registry) LookupOperationForProduct(productID uint, serviceName, operat
 	return nil
 }
 
-// DecodePayloadToJSON 动态反序列化单条载荷并转换为规范 JSON（默认 product_id=0）
-func (r *Registry) DecodePayloadToJSON(serviceName, operation string, msgType uint8, payload []byte) DecodeResult {
-	return r.DecodePayloadToJSONForProduct(0, serviceName, operation, msgType, payload)
-}
-
 // DecodePayloadToJSONForProduct 按 product_id 隔离动态反序列化单条载荷并转换为规范 JSON
 func (r *Registry) DecodePayloadToJSONForProduct(productID uint, serviceName, operation string, msgType uint8, payload []byte) DecodeResult {
 	op := r.LookupOperationForProduct(productID, serviceName, operation)
@@ -2226,11 +2211,6 @@ func (r *Registry) DecodePayloadToJSONForProduct(productID uint, serviceName, op
 		MessageFullName: string(desc.FullName()),
 		JSONBytes:       jsonBytes,
 	}
-}
-
-// DecodeCrosFrame 解析单帧 CROS RPC 字节流并动态解码 Payload（默认 product_id=0）
-func (r *Registry) DecodeCrosFrame(rawFrame []byte, isTruncated bool) (*DecodedFrameResult, error) {
-	return r.DecodeCrosFrameForProduct(0, rawFrame, isTruncated)
 }
 
 // DecodeCrosFrameForProduct 按 product_id 隔离解析单帧 CROS RPC 字节流并动态解码 Payload
