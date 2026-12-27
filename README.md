@@ -1,7 +1,7 @@
 # 架构与活体契约治理平台 (`code-contract`)
 
 > **产品定位**：以真实运行态为活水，架设微服务架构防漂移与活体契约防劣化的自愈防线  
-> **当前版本**：`v0.6.0` | **服务标识**：`Code-Contract` (`contract`) | **专有协议**：DOPHI `CROS RPC`（纯 Go `tcp://` & `dophi_mesh://` 全双工采集/发现 ➔ `tcp://` 仿真重放）  
+> **当前版本**：`v0.7.0` | **服务标识**：`Code-Contract` (`contract`) | **专有协议**：DOPHI `CROS RPC`（纯 Go `tcp://` & `dophi_mesh://` 全双工采集/发现 ➔ `tcp://` 仿真重放）  
 > **系统理念**：[《活体契约治理：以运行态为活水，构建微服务的五线自愈防线》](./docs/01-features/02-living-contract-philosophy.md)
 
 本项目基于 CodeBench 微前端架构与 `code-common` 公共底座构建，严格遵循 **SDD (Spec-Driven Development，规范驱动开发) + TDD (Test-Driven Development，测试驱动开发)** 工程模式：  
@@ -55,9 +55,9 @@ flowchart TB
 
 ```mermaid
 flowchart TB
-    subgraph Portal["CodeBench 微前端门户（6 组 16 项，普通用户 15 项）"]
+    subgraph Portal["CodeBench 微前端门户（6 组 17 项，普通用户 16 项）"]
         UI_Dash["① 总览 · 工作台（/dashboard，常用任务与治理概览）"]
-        UI_Lib["② 接口与契约 · 契约中心 (/proto-docs) · 契约入库 (/proto-pipeline)"]
+        UI_Lib["② 接口与契约 · 契约中心 (/proto-docs) · 契约入库 (/proto-pipeline) · 事件契约 (/event-contracts)"]
         UI_Arch["③ 现网与架构 · 现网发现 (/discovery) · 服务对齐与认领 (/proto-catalog) · 架构模型 (/architecture) · 架构拓扑 (/topology)"]
         UI_Flow["④ 调用与回归 · 调用录制 (/record) · 调用链分析 (/call-chains) · 黄金用例库 (/golden-suites) · 重放与回归 (/replay)"]
         UI_Gov["⑤ 变更与门禁 · MR 门禁与规范 (/proto-governance) · CI 回归门禁 (/ci-gates) · 源码整改建议 (/proto-remediation)"]
@@ -71,7 +71,7 @@ flowchart TB
         Verify_Eng["架构基线 SSOT · 实测拓扑还原 · ContractResolver · 两阶段归因"]
         Agent_Hub["Agent 调度与排他租约管控 (Mutex Lease) + 解码/Diff 引擎"]
         Notify_CI["SSE(userID) · 站内收件箱 · code-notifier/SMTP · CI 门禁 (/api/gates/evaluate)"]
-        DB[("PostgreSQL 共享库 (44 张核心 contract_* 表 + contract_settings / 按日分区)")]
+        DB[("PostgreSQL 共享库 (56 张核心 contract_* 表 + contract_settings / 按日分区)")]
     end
 
     subgraph DataPlane["业务运行节点 (每机 1 个 code-contract-agent | 零 .pb / 零 DB / 零 CGO)"]
@@ -129,9 +129,9 @@ code-contract/
 │   ├── replay/          # 零 .pb 二进制 ScopedMock 匹配、ucProtocol (4->1) 发送期归一化与 ullSNO 自愈引擎
 │   └── version/         # 规范化语义版本号与构建指纹
 ├── config/              # 配置加载与模块级元数据常量 (ModuleKey="contract", TablePrefix="contract_")
-├── models/              # GORM 数据模型（44 张核心 contract_* 表 + contract_settings 物理前缀隔离）
+├── models/              # GORM 数据模型（56 张核心 contract_* 表 + contract_settings 物理前缀隔离）
 ├── handlers/            # HTTP 控制器、RBAC 权限守卫、审计 Diff、CI/MR 门禁与物理隔离单元测试
-├── frontend/            # React 18 + Vite 5 + Module Federation 微前端工程（6 组 16 项，普通用户 15 项）
+├── frontend/            # React 18 + Vite 5 + Module Federation 微前端工程（6 组 17 项，普通用户 16 项）
 ├── scripts/             # 自动化构建、多仓沙箱演练与辅助脚本
 ├── Makefile             # 标准构建、测试与代码检查入口
 ├── AGENTS.md            # AI Agent 协作准则与架构红线
@@ -179,6 +179,26 @@ cd demo && make tmux-demo
 ---
 
 ## 6. 🏷️ 版本历史 (Release History)
+
+### v0.7.0 (2026-12-27)
+* **📦 产品版本契约池与架构树按产品入池 (M70~M75 · ADR-41)**：
+  - 按产品逻辑架构树选仓入池、同仓按文件拆分整改责任、支持多版本分支/Tag 独立契约池、候选暂存与原子整池发布；
+  - 打通 Agent、录制快照、重放解码器、MR 门禁与 CI 回归全链路按池隔离与版本比对。
+* **📡 Pub/Sub 契约事件全链路闭环与观测-契约分层 (ADR-42 ~ ADR-44 · ADR-46 M46-A/B/C1a)**：
+  - 落地 eBPF/uprobe 发布侧与投递侧双入口盲录及双 ringbuf 背压隔离（隔离真机验收全量通过）、纯 Go `dophi_pubsub` 注入器、订阅侧自动补挂与有状态消费证据核验；
+  - 新增受限内网环境策略与个人草稿/团队基线权限模型；上线独立「事件契约」工作台（`/event-contracts`）、事件目录批量导入与版本化解码、跨侧 1:N 关联及调用链双视图/泳道融合。
+* **🧪 用例变异工坊与派生黄金用例 (M67~M69 · ADR-39)**：
+  - 交付双栏交互用例变异工坊、严格 Schema 编解码与试跑定基线；
+  - 补齐声明式断言预言机、下游 Mock 变异与双端 `strict_mock_match`、草稿态隔离与边界裂变转正。
+* **🧭 Proto 归属物化与自动拓扑合成 (M64~M66 · ADR-38)**：
+  - 落地设计期 `(repo_id, subdirectory)` 归属物化与子系统回退、Tier 1c 供给消歧、服务自动认领与进程高置信自动绑定；
+  - 支持逻辑依赖自动合成与 `SCHEMA_IMPORT` 只读拓扑图层。
+* **🌐 同机多租户环境归属与动态拨号适配 (M61~M63 · ADR-37)**：
+  - 实现运行时目标四级解析、G-9/G-10 发现隔离与 eBPF 防外泄门禁；
+  - 贯通同机多租户环境模型，上线环境健康徽标、漂移事件流与多实例候选选择器。
+* **🛠️ 工作台体验升级、编号规范统一与运行态加固 (ADR-40 / ADR-45)**：
+  - 重组 6 组 17 项任务工作台、融合 Agent 与现网实时发现纳管界面并接入 `SelectGuard` 门禁；全栈统一用户友好编号展示（`#` 专指 `seq_no`、主键显式标 `ID:`）；
+  - 加固 Agent 默认全量权限启动门禁（含 `tracefs` 与 `cgroup2`）、TCP 入站大帧与本地客户端进程名解析、动态端口漂移自愈、CROS RPC NUL/JSONB 防御、重放基础设施兜底 Mock 与 Proto 流水线容错性能。
 
 ### v0.6.0 (2026-12-07)
 * **🏢 逻辑架构归口 `code-bench`、全产品域强隔离与 N:M 物理绑定 (M53~M57 · ADR-36)**：
