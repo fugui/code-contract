@@ -60,7 +60,6 @@ func setupProtoDocRouterAndDB(t *testing.T) (*gin.Engine, *gorm.DB) {
 			JWTSecret: "test-jwt-secret-very-secure-key-123456",
 		},
 		AgentHub: config.AgentHubSection{
-			DevAllowLoopback:     true,
 			HeartbeatIntervalSec: 2,
 		},
 	}

@@ -464,7 +464,6 @@ func TestSC17_EndToEnd_DiscoveryBlueprintDecodeAndThreeModeSimulation(t *testing
 			JWTSecret: "test-jwt-secret-very-secure-key-123456",
 		},
 		AgentHub: config.AgentHubSection{
-			DevAllowLoopback:     true,
 			HeartbeatIntervalSec: 2,
 		},
 	}

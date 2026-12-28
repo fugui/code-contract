@@ -72,7 +72,6 @@ func setupRouterAndDB(t *testing.T) (*gin.Engine, *gorm.DB) {
 			JWTSecret: "test-jwt-secret-very-secure-key-123456",
 		},
 		AgentHub: config.AgentHubSection{
-			DevAllowLoopback:     true, // 测试环境允许 loopback Mock Agent
 			HeartbeatIntervalSec: 2,
 		},
 	}

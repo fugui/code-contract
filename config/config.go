@@ -33,8 +33,7 @@ type AuthSection struct {
 
 // AgentHubSection 定义主控与数据面 Agent 管控信道配置
 type AgentHubSection struct {
-	DevAllowLoopback     bool `yaml:"dev_allow_loopback"`     // 仅本地开发与自动化测试允许连接 127.0.0.0/8 Agent
-	HeartbeatIntervalSec int  `yaml:"heartbeat_interval_sec"` // 心跳与双向租约对账周期（默认 10s）
+	HeartbeatIntervalSec int `yaml:"heartbeat_interval_sec"` // 心跳与双向租约对账周期（默认 10s）
 }
 
 // StorageSection 定义宿主机共享 Git 缓存与只读聚合 Proto 目录树存储配置 (ADR-26)

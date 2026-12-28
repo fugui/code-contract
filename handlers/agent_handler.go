@@ -190,7 +190,7 @@ func RegisterAgent(c *gin.Context) {
 			c.JSON(http.StatusForbidden, gin.H{"error": err.Error()})
 			return
 		}
-		if errors.Is(err, hub.ErrInvalidAgentEndpoint) || errors.Is(err, hub.ErrLoopbackDisallowed) ||
+		if errors.Is(err, hub.ErrInvalidAgentEndpoint) ||
 			errors.Is(err, hub.ErrMetadataEndpoint) || errors.Is(err, hub.ErrAgentPortOutOfRange) ||
 			errors.Is(err, hub.ErrAgentVersionMismatch) {
 			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
@@ -248,7 +248,7 @@ func UpdateAgent(c *gin.Context) {
 			c.JSON(http.StatusConflict, gin.H{"error": err.Error()})
 			return
 		}
-		if errors.Is(err, hub.ErrInvalidAgentEndpoint) || errors.Is(err, hub.ErrLoopbackDisallowed) ||
+		if errors.Is(err, hub.ErrInvalidAgentEndpoint) ||
 			errors.Is(err, hub.ErrMetadataEndpoint) || errors.Is(err, hub.ErrAgentPortOutOfRange) {
 			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 			return

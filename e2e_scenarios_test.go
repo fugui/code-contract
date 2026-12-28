@@ -60,7 +60,6 @@ func setupE2EEnvironment(t *testing.T) (*gin.Engine, *gorm.DB) {
 			JWTSecret: "test-jwt-secret-very-secure-key-123456",
 		},
 		AgentHub: config.AgentHubSection{
-			DevAllowLoopback:     true, // 测试环境允许 127.0.0.1 闭环 Mock
 			HeartbeatIntervalSec: 2,
 		},
 	}

@@ -35,7 +35,6 @@ var (
 	ErrAgentOffline           = errors.New("hub: agent is offline")
 	ErrAgentForbidden         = errors.New("hub: permission denied for agent")
 	ErrInvalidAgentEndpoint   = errors.New("hub: invalid agent endpoint")
-	ErrLoopbackDisallowed     = errors.New("hub: loopback agent endpoint is disallowed in non-dev mode")
 	ErrMetadataEndpoint       = errors.New("hub: cloud metadata endpoint is forbidden")
 	ErrAgentPortOutOfRange    = errors.New("hub: agent port must be between 1024 and 65535")
 	ErrAgentClaimCodeMismatch = errors.New("hub: agent claim code mismatch")
@@ -60,7 +59,7 @@ func (e *LeaseConflictError) Error() string {
 }
 
 // ValidateAgentEndpoint 校验 Agent 注册/更新地址并进行严格 SSRF 防护
-func ValidateAgentEndpoint(rawEndpoint string, devAllowLoopback bool) (string, error) {
+func ValidateAgentEndpoint(rawEndpoint string) (string, error) {
 	trimmed := strings.TrimSpace(rawEndpoint)
 	if trimmed == "" {
 		return "", ErrInvalidAgentEndpoint
@@ -95,13 +94,6 @@ func ValidateAgentEndpoint(rawEndpoint string, devAllowLoopback bool) (string, e
 		return "", ErrInvalidAgentEndpoint
 	}
 
-	// 回环地址拦截 (127.0.0.0/8)
-	if ip.IsLoopback() {
-		if !devAllowLoopback {
-			return "", ErrLoopbackDisallowed
-		}
-	}
-
 	// 链路本地元数据地址 (169.254.0.0/16) 拦截
 	if ip.IsLinkLocalUnicast() {
 		return "", ErrMetadataEndpoint
@@ -122,7 +114,7 @@ func ValidateAgentEndpoint(rawEndpoint string, devAllowLoopback bool) (string, e
 
 // NormalizeEndpoint 标准化 Agent Endpoint 为 http://ip:port
 func NormalizeEndpoint(raw string) (string, error) {
-	return ValidateAgentEndpoint(raw, true)
+	return ValidateAgentEndpoint(raw)
 }
 
 // AcquireAgentLeases 原子申请一组 Agent 的排他租约（严格按 AgentID 升序死锁规避）

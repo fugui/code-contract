@@ -53,46 +53,42 @@ func createTestUser(t *testing.T, db *gorm.DB, username, role string) *commonMod
 func TestAgentSSRFGuardAndClaimCode(t *testing.T) {
 	// 1. SSRF 纯函数校验
 	t.Run("SSRFEndpointValidation", func(t *testing.T) {
-		// 回环地址：非 Dev 模式严格拒绝
-		_, err := hub.ValidateAgentEndpoint("http://127.0.0.1:9091", false)
-		if err == nil {
-			t.Fatalf("期望非 Dev 模式拒绝 127.0.0.1 回环地址，但校验通过")
-		}
-
-		// 回环地址：Dev 模式允许
-		ep, err := hub.ValidateAgentEndpoint("http://127.0.0.1:9091", true)
-		if err != nil || !strings.Contains(ep, "127.0.0.1:9091") {
-			t.Fatalf("期望 Dev 模式允许 127.0.0.1，得到: %v, ep: %s", err, ep)
+		// 回环地址：允许（兼容带与不带 http:// 前缀）
+		for _, loopbackEp := range []string{"http://127.0.0.1:9091", "127.0.0.1:9091"} {
+			ep, err := hub.ValidateAgentEndpoint(loopbackEp)
+			if err != nil || ep != "http://127.0.0.1:9091" {
+				t.Fatalf("期望允许回环地址 %s，得到: %v, ep: %s", loopbackEp, err, ep)
+			}
 		}
 
 		// 云元数据链路地址 (169.254.169.254) 严格拒绝
-		_, err = hub.ValidateAgentEndpoint("http://169.254.169.254:80", true)
+		_, err := hub.ValidateAgentEndpoint("http://169.254.169.254:80")
 		if err == nil {
 			t.Fatalf("期望拒绝 169.254.169.254 元数据地址")
 		}
 
 		// 阿里云内部元数据地址 (100.100.100.200) 严格拒绝
-		_, err = hub.ValidateAgentEndpoint("http://100.100.100.200:80", true)
+		_, err = hub.ValidateAgentEndpoint("http://100.100.100.200:80")
 		if err == nil {
 			t.Fatalf("期望拒绝 100.100.100.200 阿里云元数据地址")
 		}
 
 		// 组播与广播地址严格拒绝
 		for _, invalidIP := range []string{"224.0.0.1:9090", "255.255.255.255:9090", "0.0.0.0:9090"} {
-			_, err = hub.ValidateAgentEndpoint("http://"+invalidIP, true)
+			_, err = hub.ValidateAgentEndpoint("http://" + invalidIP)
 			if err == nil {
 				t.Fatalf("期望拒绝组播/广播/零地址 %s", invalidIP)
 			}
 		}
 
 		// 特权端口 (< 1024) 严格拒绝
-		_, err = hub.ValidateAgentEndpoint("http://192.168.1.100:80", true)
+		_, err = hub.ValidateAgentEndpoint("http://192.168.1.100:80")
 		if err == nil {
 			t.Fatalf("期望拒绝特权端口 80")
 		}
 
 		// 合法局域网大端口允许
-		validEp, err := hub.ValidateAgentEndpoint("192.168.1.100:9091", false)
+		validEp, err := hub.ValidateAgentEndpoint("192.168.1.100:9091")
 		if err != nil || validEp != "http://192.168.1.100:9091" {
 			t.Fatalf("合法内网地址校验失败: %v, ep: %s", err, validEp)
 		}
@@ -159,7 +155,6 @@ func TestAgentSSRFGuardAndClaimCode(t *testing.T) {
 
 		cfg := &config.Config{
 			AgentHub: config.AgentHubSection{
-				DevAllowLoopback:     true, // 测试允许 loopback
 				HeartbeatIntervalSec: 2,
 			},
 		}
@@ -380,7 +375,6 @@ func TestAcquireAgentLeasesMutexAndHeartbeatReconcile(t *testing.T) {
 
 		cfg := &config.Config{
 			AgentHub: config.AgentHubSection{
-				DevAllowLoopback:     true,
 				HeartbeatIntervalSec: 1,
 			},
 		}
@@ -1230,7 +1224,7 @@ func TestProbeAgentOnce_PurgedRecordingLeaseReconcilesAfterThreshold(t *testing.
 		t.Fatalf("acquire recording lease: %v", err)
 	}
 
-	mgr := hub.NewManager(db, &config.Config{AgentHub: config.AgentHubSection{DevAllowLoopback: true}})
+	mgr := hub.NewManager(db, &config.Config{})
 
 	// First two heartbeats must NOT kill the session (race window protection).
 	for i := 0; i < hub.MaxRecordingLeaseMismatches-1; i++ {

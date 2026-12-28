@@ -210,7 +210,7 @@ stateDiagram-v2
    - 进入 Agent 的所有 HTTP 请求及 WebSocket `Upgrade` 握手均直接提取底层 TCP `RemoteAddr` 的真实源 IP（忽略外部可伪造的 `X-Forwarded-For`），未命中白名单立即返回 `403 Forbidden` 并丢弃连接。
 2. **主控 SSRF 防御与端点校验 (`AgentEndpointGuard`)**：
    - 主控在纳管或测试连接任何 Agent 时，在应用层严格执行 IP 白名单过滤与 SSRF 阻断：
-     - ① 严禁配置为回环地址（`127.0.0.0/8`，本地联调测试环境显式开启 `--dev-allow-loopback` 除外）；
+     - ① 允许内网与本机回环 IPv4 地址（`127.0.0.0/8`）；
      - ② 严禁指向公有云/私有云元数据地址（如 `169.254.169.254`）及广播/组播段；
      - ③ 校验目标端口在合规端口范围（`1024..65535`）；探测超时统一为 `3s`，握手探测失败时返回通用错误提示，严禁将对端真实原始响应体透出给客户端。
 3. **Agent 认领码（可选）**
@@ -434,7 +434,7 @@ sequenceDiagram
     participant Kernel as Linux Kernel (BPF Subsystem)
 
     User->>Server: POST /api/agents (指定 scope=PRIVATE/SHARED 与 IP:Port, 仅启用认领码时携带 claim_code)
-    Server->>Server: 校验 SSRF (禁止回环/云元数据) + RBAC (普通用户仅允许创建 scope=PRIVATE 且绑定 owner_id=本人)
+    Server->>Server: 校验 SSRF (禁止云元数据/非合规地址与端口) + RBAC (普通用户仅允许创建 scope=PRIVATE 且绑定 owner_id=本人)
     Server->>Agent: GET /agent/v1/handshake (按配置携带 X-Claim-Code)
     Agent->>Kernel: 启动强校验 (--require-caps=true)：Capabilities + tracefs 读权限 + procfs + cgroup2（不足即退出）
     Kernel-->>Agent: 返回权限位图与内核版本

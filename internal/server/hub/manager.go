@@ -164,12 +164,7 @@ func (m *Manager) RegisterAgent(ctx context.Context, req AgentRegisterReq, curre
 		return nil, ErrAgentForbidden
 	}
 
-	devAllowLoopback := false
-	if m.cfg != nil {
-		devAllowLoopback = m.cfg.AgentHub.DevAllowLoopback
-	}
-
-	validEp, err := ValidateAgentEndpoint(req.Endpoint, devAllowLoopback)
+	validEp, err := ValidateAgentEndpoint(req.Endpoint)
 	if err != nil {
 		return nil, err
 	}
@@ -354,11 +349,7 @@ func (m *Manager) updateAgent(db *gorm.DB, agentID uint64, req AgentUpdateReq, c
 		if agent.LeaseType != models.AgentLeaseNone {
 			return nil, ErrAgentLeaseActive
 		}
-		devAllowLoopback := false
-		if m.cfg != nil {
-			devAllowLoopback = m.cfg.AgentHub.DevAllowLoopback
-		}
-		validEp, err := ValidateAgentEndpoint(*req.Endpoint, devAllowLoopback)
+		validEp, err := ValidateAgentEndpoint(*req.Endpoint)
 		if err != nil {
 			return nil, err
 		}
