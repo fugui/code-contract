@@ -2,20 +2,31 @@ export PATH := $(HOME)/go/bin:$(PATH)
 
 BIN_DIR := bin
 
-.PHONY: all build test clean start stop run-client csg-status proto tmux sandbox-build sandbox-up sandbox-down sandbox-reset sandbox-status sandbox-mutate
+.PHONY: all build test clean start stop run-client csg-status proto proto-check tmux sandbox-build sandbox-up sandbox-down sandbox-reset sandbox-status sandbox-mutate
 
 all: build
 
-# 重新生成 Protobuf 代码与二进制描述集（保留源码注释与位置元数据供全生命周期文档解析）
+# 重新生成 Protobuf 代码与二进制描述集（protoc-gen-go 由根目录 go.mod 的 tool 指令固定，不再依赖 ~/go/bin；保留源码注释与位置元数据供全生命周期文档解析）
 proto:
 	@echo "Compiling Protobuf definitions and descriptor set..."
-	cd .. && protoc --go_out=. --go_opt=module=code-contract \
+	cd .. && protoc --plugin=protoc-gen-go="$$(go tool -n protoc-gen-go)" \
+		--go_out=. --go_opt=module=code-contract \
 		--descriptor_set_out=demo/demo.pb --include_imports --include_source_info \
 		demo/proto/common.proto \
 		demo/proto/order.proto \
 		demo/proto/account.proto \
 		demo/proto/inventory.proto \
 		demo/proto/payment.proto
+
+# 检查 Proto 生成物是否与源码及当前工具链同步
+proto-check: proto
+	@dirty="$$(cd .. && git status --porcelain -- demo/demo.pb demo/pkg/proto)"; \
+	if [ -n "$$dirty" ]; then \
+		echo "❌ Proto 生成物与源码不同步，请执行 make -C demo proto 并提交："; \
+		echo "$$dirty"; \
+		exit 1; \
+	fi; \
+	echo "✅ Proto 生成物与源码同步。"
 
 # 编译微服务组件、CSG 控制面与 Agent 二进制产物
 build: proto

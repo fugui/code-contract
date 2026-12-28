@@ -62,3 +62,5 @@ require (
 )
 
 replace code-common/backend => ../code-common/backend
+
+tool google.golang.org/protobuf/cmd/protoc-gen-go

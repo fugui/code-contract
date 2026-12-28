@@ -56,6 +56,9 @@ make test
 make build
 ```
 
+#### Proto 重新生成
+修改 `demo/proto/*.proto` 后，在仓库根目录执行 `make -C demo proto` 重新生成 `demo/demo.pb` 与 `demo/pkg/proto/*/*.pb.go`；可用 `make -C demo proto-check` 校验生成物是否与源码同步。本机只需安装 `protoc`（当前基线 `v3.21.12`），无需单独安装 `protoc-gen-go`（已由根目录 `go.mod` 的 `tool` 指令固定版本并跟随 protobuf 运行时）。
+
 ### 2.2 启动微服务集群
 
 #### 方式 A: Tmux 分屏可视化启动 (强烈推荐: 左 4 框 + 右 4 框)

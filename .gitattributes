@@ -1,0 +1,2 @@
+*.pb.go linguist-generated=true
+demo/demo.pb binary

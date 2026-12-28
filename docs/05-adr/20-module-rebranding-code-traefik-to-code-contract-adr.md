@@ -123,6 +123,7 @@
    - `demo/proto/{common,account,inventory,payment,order}.proto`：全部 5 个文件内的 `option go_package = "code-traefik/demo/pkg/proto/...";` 同步改为 `code-contract/demo/pkg/proto/...`；
    - `demo/Makefile`：`protoc --go_out=. --go_opt=module=code-traefik` ➔ `module=code-contract`，以及 `code-traefik-agent` 拷贝产物名 ➔ `code-contract-agent`；
    - **锁定工具链版本重编译 `demo/demo.pb` 与 `*.pb.go`**：使用与当前基线完全一致的 **`protoc v3.21.12` + `protoc-gen-go v1.36.12`** 执行 `make -C demo proto` 与 `make -C demo build`，确保二进制描述符文件 **`demo/demo.pb`**（内含 `SourceCodeInfo` 注释与 `go_package` 元数据）及 **`demo/pkg/proto/*pb/*.pb.go`** 与源码 **100% 字节同步**且不引入无关版本头噪音，严禁仅文本替换 `.pb.go`；
+     - *演进注记（2026-12-28）*：`protoc-gen-go` 现已通过根目录 `go.mod` 的 `tool` 指令固定，版本跟随 protobuf 运行时（当前为 `v1.36.10`），由 `make -C demo proto` 通过 `go tool -n protoc-gen-go` 自动调用，不再依赖本机 `~/go/bin`；可使用 `make -C demo proto-check` 检查生成物是否与源码同步。
    - `demo/cmd/**`、`demo/pkg/crosframe/**`、`demo/pkg/payment/**` & `demo/integration_test.go`：Go import 路径更新为 `code-contract/...`；
    - `demo/start.sh`、`demo/start-agent.sh`、`demo/README.md`、`demo/docs/01-cros-rpc-demo-app-proposal.md`：更新二进制路径、Tmux 面板标题、表名说明与联动指引。
 5. **Seed 演示数据与大规模拓扑种子层（`cmd/seed/` & `scripts/seed-large-topology/` — 核心准确性红线！）**：
