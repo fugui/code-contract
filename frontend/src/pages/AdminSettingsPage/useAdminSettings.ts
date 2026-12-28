@@ -33,7 +33,6 @@ export function isInternalSecretKey(key: string): boolean {
   const lower = key.trim().toLowerCase();
   return (
     lower === 'ci_gate_token_sha256' ||
-    lower === 'discovery.v2_enabled' ||
     lower.endsWith('_enc') ||
     lower.endsWith('_sha256') ||
     lower.endsWith('_secret')

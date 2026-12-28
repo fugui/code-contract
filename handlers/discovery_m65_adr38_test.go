@@ -19,7 +19,6 @@ import (
 func TestM65_Tier1cSupplyHint_AutoClaim_AndBindingConvergence_ADR38(t *testing.T) {
 	discovery.ResetEnrollRateLimiter()
 	r, db := setupRouterAndDB(t)
-	_ = db.Model(&models.ModuleSetting{}).Where("setting_key = ?", "discovery.v2_enabled").Update("setting_val", "true").Error
 
 	adminUser := createTestUserInDB(t, db, "m65_admin", config.AdminRole)
 	adminToken := generateTestJWT(t, adminUser)

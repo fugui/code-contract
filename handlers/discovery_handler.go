@@ -24,8 +24,6 @@ import (
 
 func respondDiscoveryError(c *gin.Context, err error) {
 	switch {
-	case errors.Is(err, discovery.ErrDiscoveryV2Disabled):
-		c.JSON(http.StatusNotFound, gin.H{"error": "现网发现 V2 功能未开启"})
 	case errors.Is(err, discovery.ErrAgentNotFound), errors.Is(err, discovery.ErrSnapshotNotFound):
 		c.JSON(http.StatusNotFound, gin.H{"error": err.Error()})
 	case errors.Is(err, discovery.ErrTargetGroupNotFound):
@@ -411,11 +409,6 @@ type EnrollDiscoveryReq struct {
 
 // EnrollDiscoveryProcesses handles POST /api/discovery/enroll.
 func EnrollDiscoveryProcesses(c *gin.Context) {
-	if !discovery.IsV2Enabled(models.DB) {
-		c.JSON(http.StatusNotFound, gin.H{"error": "现网发现 V2 功能未开启"})
-		return
-	}
-
 	var req EnrollDiscoveryReq
 	if err := c.ShouldBindJSON(&req); err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "请求参数错误: " + err.Error()})
@@ -523,11 +516,6 @@ type quickRecordDiscoveryReq struct {
 
 // QuickRecordDiscovery handles POST /api/discovery/quick-record (M31 4-step Saga).
 func QuickRecordDiscovery(c *gin.Context) {
-	if !discovery.IsV2Enabled(models.DB) {
-		c.JSON(http.StatusNotFound, gin.H{"error": "现网发现 V2 功能未开启"})
-		return
-	}
-
 	var req quickRecordDiscoveryReq
 	if err := c.ShouldBindJSON(&req); err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "请求参数错误: " + err.Error()})

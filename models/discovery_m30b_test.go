@@ -215,9 +215,8 @@ func TestM30bSchema_CheckI1_UnclaimedInvariants_AndPlacementDerivation(t *testin
 			reloadedSP.AgentID, reloadedSP.ArchProcessID, agent.ID, ap.ID)
 	}
 
-	// 5. 验证 10 项 discovery.* 默认配置全部落库且 discovery.v2_enabled = "true" (ADR-36 M55)
+	// 5. 验证 9 项 discovery.* 默认配置全部落库且已移除废弃键 discovery.v2_enabled
 	expectedSettings := map[string]string{
-		"discovery.v2_enabled":                "true",
 		"discovery.enroll_batch_limit_shared": "50",
 		"discovery.reconcile_interval_sec":    "600",
 		"discovery.stale_miss_threshold":      "3",
@@ -236,5 +235,32 @@ func TestM30bSchema_CheckI1_UnclaimedInvariants_AndPlacementDerivation(t *testin
 		if s.SettingVal != wantVal {
 			t.Fatalf("配置项 %s 默认值期望 %q，实际 %q", k, wantVal, s.SettingVal)
 		}
+	}
+
+	var legacyCount int64
+	if err := db.Model(&ModuleSetting{}).Where("setting_key = ?", "discovery.v2_enabled").Count(&legacyCount).Error; err != nil {
+		t.Fatalf("检查废弃键 discovery.v2_enabled 失败: %v", err)
+	}
+	if legacyCount != 0 {
+		t.Fatalf("新初始化库不应存在废弃键 discovery.v2_enabled，实际 count=%d", legacyCount)
+	}
+
+	// 模拟存量库残留 discovery.v2_enabled = "false"，重跑 ensureM30bDefaultSettings 应幂等删除
+	if err := db.Create(&ModuleSetting{
+		SettingKey:  "discovery.v2_enabled",
+		SettingVal:  "false",
+		Description: "legacy",
+		UpdatedBy:   "system",
+	}).Error; err != nil {
+		t.Fatalf("插入模拟残留键失败: %v", err)
+	}
+	if err := ensureM30bDefaultSettings(db); err != nil {
+		t.Fatalf("重跑 ensureM30bDefaultSettings 失败: %v", err)
+	}
+	if err := db.Model(&ModuleSetting{}).Where("setting_key = ?", "discovery.v2_enabled").Count(&legacyCount).Error; err != nil {
+		t.Fatalf("复查废弃键 discovery.v2_enabled 失败: %v", err)
+	}
+	if legacyCount != 0 {
+		t.Fatalf("ensureM30bDefaultSettings 应幂等删除残留键 discovery.v2_enabled，实际 count=%d", legacyCount)
 	}
 }

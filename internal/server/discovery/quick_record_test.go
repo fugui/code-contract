@@ -59,8 +59,6 @@ func TestQuickRecordSaga_StepFailureCompensation_IdempotencyKey_AndNeedReconnect
 	db := setupEnrollBaseDB(t)
 	ResetQuickRecordIdempotencyCache()
 
-	// 1. 特性开关关闭时应返回 ErrDiscoveryV2Disabled
-	_ = db.Model(&models.ModuleSetting{}).Where("setting_key = ?", "discovery.v2_enabled").Update("setting_val", "false").Error
 	prod := models.PlatformArchElement{Identifier: "QR_PROD_1", NameCn: "直录测试产品1", NameEn: "QR_PROD_1", Type: models.ArchElemTypeProduct}
 	if err := db.Create(&prod).Error; err != nil {
 		t.Fatalf("create prod: %v", err)
@@ -100,18 +98,8 @@ func TestQuickRecordSaga_StepFailureCompensation_IdempotencyKey_AndNeedReconnect
 	procKey := live.Processes[0].ProcessKey
 
 	syncer := &mockMonitorSyncer{}
-	if _, err := ExecuteQuickRecordSaga(context.Background(), db, liveSvc, syncer, QuickRecordInput{
-		AgentID:     agent.ID,
-		ProcessKeys: []string{procKey},
-		RequestID:   "req-disabled",
-		OperatorID:  10,
-	}); !errors.Is(err, ErrDiscoveryV2Disabled) {
-		t.Fatalf("expected ErrDiscoveryV2Disabled, got %v", err)
-	}
 
-	enableDiscoveryV2(t, db)
-
-	// 2. Step 1 失败：歧义身份（同指纹 2 个 ArchProcess）-> 422 IDENTITY_AMBIGUOUS，不占租约
+	// 1. Step 1 失败：歧义身份（同指纹 2 个 ArchProcess）-> 422 IDENTITY_AMBIGUOUS，不占租约
 	pgrp := models.ArchProcessGroup{ProductID: prod.ID, Code: "PGRP_QR", Name: "直录组"}
 	_ = db.Create(&pgrp).Error
 	fp, _, _ := ComputeIdentityFingerprint("/opt/bin/order_svr", "/opt/bin/order_svr --port=21001", "order_svr")
@@ -371,7 +359,6 @@ func TestSimulationPlan_RecommendsStrategyBySubState(t *testing.T) {
 func TestQuickRecordSaga_PersistsObservedExePathAndForwardsRootPath(t *testing.T) {
 	db := setupEnrollBaseDB(t)
 	ResetQuickRecordIdempotencyCache()
-	enableDiscoveryV2(t, db)
 
 	prod := models.PlatformArchElement{Identifier: "QR_PROD_2", NameCn: "直录测试产品2", NameEn: "QR_PROD_2", Type: models.ArchElemTypeProduct}
 	if err := db.Create(&prod).Error; err != nil {

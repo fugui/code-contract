@@ -174,9 +174,6 @@ func ExecuteQuickRecordSaga(
 	if db == nil {
 		return nil, errors.New("discovery: nil db")
 	}
-	if !IsV2Enabled(db) {
-		return nil, ErrDiscoveryV2Disabled
-	}
 
 	var agent models.Agent
 	if err := db.First(&agent, in.AgentID).Error; err != nil {

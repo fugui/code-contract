@@ -109,7 +109,7 @@ var validSettingKeyPattern = regexp.MustCompile(`^[a-z][a-z0-9_.]*[a-z0-9]$`)
 
 func validateDiscoverySetting(key, val string) error {
 	switch key {
-	case "discovery.v2_enabled", "discovery.auto_downstreams":
+	case "discovery.auto_downstreams":
 		if val != "true" && val != "false" {
 			return fmt.Errorf("%s 必须为 true 或 false", key)
 		}

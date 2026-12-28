@@ -29,8 +29,6 @@ const (
 )
 
 var (
-	// ErrDiscoveryV2Disabled 表示 discovery.v2_enabled=false 时 V2 接口未启用
-	ErrDiscoveryV2Disabled = errors.New("discovery v2 is disabled")
 	// ErrEnrollBatchLimit 表示 SHARED 环境单次纳管数量超过上限
 	ErrEnrollBatchLimit = errors.New("enroll batch size exceeds shared limit")
 	// ErrEnrollRateLimited 表示同一操作者对同一 Agent 的纳管请求过于频繁
@@ -121,30 +119,6 @@ func ResetEnrollRateLimiter() {
 	enrollRateMu.Unlock()
 }
 
-// IsV2Enabled 读取 contract_settings 中的 discovery.v2_enabled 开关（ADR-36 M55 默认开启）
-func IsV2Enabled(db *gorm.DB) bool {
-	return ReadBoolSetting(db, "discovery.v2_enabled", true)
-}
-
-// ReadBoolSetting 读取布尔类型系统配置
-func ReadBoolSetting(db *gorm.DB, key string, def bool) bool {
-	if db == nil {
-		return def
-	}
-	var s models.ModuleSetting
-	if err := db.Select("setting_val").Where("setting_key = ?", key).First(&s).Error; err != nil {
-		return def
-	}
-	v := strings.TrimSpace(strings.ToLower(s.SettingVal))
-	if v == "true" || v == "1" {
-		return true
-	}
-	if v == "false" || v == "0" {
-		return false
-	}
-	return def
-}
-
 // ReadIntSetting 读取整数类型系统配置
 func ReadIntSetting(db *gorm.DB, key string, def int) int {
 	if db == nil {
@@ -180,9 +154,6 @@ func ScopeEnrollGuard(agent *models.Agent, userID uint, isAdmin bool) error {
 func Enroll(ctx context.Context, db *gorm.DB, liveSvc *LiveDiscoveryService, in EnrollInput) (*EnrollResult, error) {
 	if db == nil {
 		return nil, errors.New("discovery: nil db")
-	}
-	if !IsV2Enabled(db) {
-		return nil, ErrDiscoveryV2Disabled
 	}
 
 	var agent models.Agent

@@ -23,9 +23,6 @@ func TestDiscoveryEnroll_TargetGroupSelection(t *testing.T) {
 	discovery.ResetEnrollRateLimiter()
 
 	r, db := setupRouterAndDB(t)
-	if err := db.Model(&models.ModuleSetting{}).Where("setting_key = ?", "discovery.v2_enabled").Update("setting_val", "true").Error; err != nil {
-		t.Fatalf("开启 discovery.v2_enabled 失败: %v", err)
-	}
 
 	liveTopo := agentproto.CSGTopologyReport{
 		DiscoveryMode: "CROSTCP_RPCMON",

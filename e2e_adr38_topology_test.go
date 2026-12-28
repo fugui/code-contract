@@ -44,8 +44,6 @@ func TestSC39_ProtoOwnershipToAutomatedTopologyEndToEnd(t *testing.T) {
 		},
 	}
 
-	_ = db.Model(&models.ModuleSetting{}).Where("setting_key = ?", "discovery.v2_enabled").Update("setting_val", "true").Error
-
 	// 1. 构建管理员用户与产品架构树
 	adminRoles, _ := json.Marshal([]string{config.AdminRole})
 	adminUser := models.User{

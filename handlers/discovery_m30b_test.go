@@ -24,9 +24,6 @@ func TestImportBlueprint_DelegatesToEnroll_NoFakeModule(t *testing.T) {
 	discovery.ResetEnrollRateLimiter()
 
 	r, db := setupRouterAndDB(t)
-	if err := db.Model(&models.ModuleSetting{}).Where("setting_key = ?", "discovery.v2_enabled").Update("setting_val", "true").Error; err != nil {
-		t.Fatalf("开启 discovery.v2_enabled 失败: %v", err)
-	}
 
 	liveTopo := agentproto.CSGTopologyReport{
 		DiscoveryMode: "CROSTCP_RPCMON",
@@ -134,9 +131,6 @@ func TestDiscoveryEnroll_HTTP_NormalUserPrivateGuardAndPromote(t *testing.T) {
 	discovery.ResetEnrollRateLimiter()
 
 	r, db := setupRouterAndDB(t)
-	if err := db.Model(&models.ModuleSetting{}).Where("setting_key = ?", "discovery.v2_enabled").Update("setting_val", "true").Error; err != nil {
-		t.Fatalf("开启 discovery.v2_enabled 失败: %v", err)
-	}
 
 	liveTopo := agentproto.CSGTopologyReport{
 		DiscoveryMode: "CROSTCP_RPCMON",
@@ -277,7 +271,6 @@ func TestDiscoveryPhysical_FilterScopeAndPagination(t *testing.T) {
 	discovery.ResetEnrollRateLimiter()
 
 	r, db := setupRouterAndDB(t)
-	_ = db.Model(&models.ModuleSetting{}).Where("setting_key = ?", "discovery.v2_enabled").Update("setting_val", "true").Error
 
 	aliceUser := createTestUserInDB(t, db, "phys_alice", "developer")
 	bobUser := createTestUserInDB(t, db, "phys_bob", "developer")
@@ -359,7 +352,6 @@ func TestSC20_PhysicalLogicalDecoupling_ZeroFakeModules_ZeroModuleTopology(t *te
 	discovery.ResetEnrollRateLimiter()
 
 	r, db := setupRouterAndDB(t)
-	_ = db.Model(&models.ModuleSetting{}).Where("setting_key = ?", "discovery.v2_enabled").Update("setting_val", "true").Error
 
 	// 构造 50 个并发物理进程与端到端调用边
 	const procCount = 50

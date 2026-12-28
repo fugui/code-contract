@@ -38,8 +38,6 @@ func mergeEdgeDepSource(edge *GraphEdge, itemSource string) {
 
 // buildPhysicalTopologyGraph 物理进程架构蓝图去 Agent 拓扑与可选环境端点叠加 (F-04, ADR-09, ADR-24 M30b V2, ADR-36 M55)
 func buildPhysicalTopologyGraph(db *gorm.DB, productID uint, dto *TopologyGraphDTO, envAgentID uint64, groupMode string) error {
-	v2Enabled := isDiscoveryV2Enabled(db)
-
 	// 1. 查询当前产品架构进程组与架构进程蓝图
 	var pgrps []models.ArchProcessGroup
 	pgQ := db.Model(&models.ArchProcessGroup{})
@@ -126,7 +124,7 @@ func buildPhysicalTopologyGraph(db *gorm.DB, productID uint, dto *TopologyGraphD
 	// M30b V2 可见性裁剪与规模护栏（envAgentID==0 时剔除 PROVISIONAL；>150 默认折叠；>500 进程截断）
 	archProcs := make([]models.ArchProcess, 0, len(allArchProcs))
 	for _, ap := range allArchProcs {
-		if v2Enabled && ap.Lifecycle == models.ArchProcLifecycleProvisional {
+		if ap.Lifecycle == models.ArchProcLifecycleProvisional {
 			if envAgentID == 0 {
 				continue
 			}
@@ -136,17 +134,15 @@ func buildPhysicalTopologyGraph(db *gorm.DB, productID uint, dto *TopologyGraphD
 		}
 		archProcs = append(archProcs, ap)
 	}
-	if v2Enabled {
-		if len(archProcs) > physicalDefaultCollapseThresh {
-			dto.DefaultCollapsed = true
-		}
-		if len(archProcs) > physicalMaxProcessNodes {
-			archProcs = archProcs[:physicalMaxProcessNodes]
-			dto.Truncated = true
-			dto.TruncationReason = "PHYSICAL_SCALE_GUARD_500_2000"
-		}
-		dto.ProcessNodeCount = len(archProcs)
+	if len(archProcs) > physicalDefaultCollapseThresh {
+		dto.DefaultCollapsed = true
 	}
+	if len(archProcs) > physicalMaxProcessNodes {
+		archProcs = archProcs[:physicalMaxProcessNodes]
+		dto.Truncated = true
+		dto.TruncationReason = "PHYSICAL_SCALE_GUARD_500_2000"
+	}
+	dto.ProcessNodeCount = len(archProcs)
 
 	visibleArchProcIDs := make(map[uint64]bool, len(archProcs))
 	for _, ap := range archProcs {
@@ -839,156 +835,154 @@ func buildPhysicalTopologyGraph(db *gorm.DB, productID uint, dto *TopologyGraphD
 	}
 
 	// 11. M30b V2：在 0 Module 或模块与物理混合态下，从 ProcessDependency 合成 PROCESS->PROCESS / REMOTE_LDC / OFFLINE 边
-	if v2Enabled {
-		eligibleAgentIDs := sharedAgentIDs
-		if envAgentID > 0 {
-			eligibleAgentIDs = []uint64{envAgentID}
+	eligibleAgentIDs := sharedAgentIDs
+	if envAgentID > 0 {
+		eligibleAgentIDs = []uint64{envAgentID}
+	}
+	if len(eligibleAgentIDs) > 0 {
+		var procDeps []models.ProcessDependency
+		if err := db.Where("agent_id IN ? AND status IN ?", eligibleAgentIDs, []string{models.PlacementStatusActive, models.PlacementStatusStale}).
+			Order("consumer_arch_process_id ASC, service_name ASC, id ASC").
+			Find(&procDeps).Error; err != nil {
+			return err
 		}
-		if len(eligibleAgentIDs) > 0 {
-			var procDeps []models.ProcessDependency
-			if err := db.Where("agent_id IN ? AND status IN ?", eligibleAgentIDs, []string{models.PlacementStatusActive, models.PlacementStatusStale}).
-				Order("consumer_arch_process_id ASC, service_name ASC, id ASC").
-				Find(&procDeps).Error; err != nil {
-				return err
-			}
 
-			hasExtContainer := false
-			existingNodeIDs := make(map[string]bool, len(dto.Nodes))
-			for _, n := range dto.Nodes {
-				existingNodeIDs[n.ID] = true
-				if n.ID == "ext_container" {
-					hasExtContainer = true
-				}
+		hasExtContainer := false
+		existingNodeIDs := make(map[string]bool, len(dto.Nodes))
+		for _, n := range dto.Nodes {
+			existingNodeIDs[n.ID] = true
+			if n.ID == "ext_container" {
+				hasExtContainer = true
 			}
-			ensureExtContainer := func() {
-				if !hasExtContainer {
-					dto.Nodes = append(dto.Nodes, GraphNode{
-						ID:        "ext_container",
-						Type:      NodeTypeExternalContainer,
-						ParentID:  "",
-						Ancestors: []string{},
-						Depth:     0,
-						Name:      "外部依赖与网络端点",
-						SortOrder: 9999,
-					})
-					hasExtContainer = true
-					existingNodeIDs["ext_container"] = true
-				}
+		}
+		ensureExtContainer := func() {
+			if !hasExtContainer {
+				dto.Nodes = append(dto.Nodes, GraphNode{
+					ID:        "ext_container",
+					Type:      NodeTypeExternalContainer,
+					ParentID:  "",
+					Ancestors: []string{},
+					Depth:     0,
+					Name:      "外部依赖与网络端点",
+					SortOrder: 9999,
+				})
+				hasExtContainer = true
+				existingNodeIDs["ext_container"] = true
 			}
+		}
 
-			v2EdgeMap := make(map[edgeKey]*GraphEdge)
-			for _, dep := range procDeps {
-				if !visibleArchProcIDs[dep.ConsumerArchProcessID] {
+		v2EdgeMap := make(map[edgeKey]*GraphEdge)
+		for _, dep := range procDeps {
+			if !visibleArchProcIDs[dep.ConsumerArchProcessID] {
+				continue
+			}
+			srcNodeID := fmt.Sprintf("proc_%d", dep.ConsumerArchProcessID)
+			srcArchCopy := dep.ConsumerArchProcessID
+			var dstNodeID, kind, extSys string
+			var dstArchPtr *uint64
+
+			switch dep.ProviderKind {
+			case models.ProviderKindLocalEnrolled:
+				if dep.ProviderArchProcessID == nil || *dep.ProviderArchProcessID == 0 || !visibleArchProcIDs[*dep.ProviderArchProcessID] {
 					continue
 				}
-				srcNodeID := fmt.Sprintf("proc_%d", dep.ConsumerArchProcessID)
-				srcArchCopy := dep.ConsumerArchProcessID
-				var dstNodeID, kind, extSys string
-				var dstArchPtr *uint64
-
-				switch dep.ProviderKind {
-				case models.ProviderKindLocalEnrolled:
-					if dep.ProviderArchProcessID == nil || *dep.ProviderArchProcessID == 0 || !visibleArchProcIDs[*dep.ProviderArchProcessID] {
-						continue
-					}
-					dstArchCopy := *dep.ProviderArchProcessID
-					dstArchPtr = &dstArchCopy
-					dstNodeID = fmt.Sprintf("proc_%d", dstArchCopy)
-					if srcArchCopy == dstArchCopy {
-						kind = EdgeKindIntraProcess
-					} else {
-						kind = EdgeKindCrossProcess
-					}
-				case models.ProviderKindRemoteLDC:
-					ensureExtContainer()
-					remoteName := strings.TrimSpace(dep.RemoteNode)
-					if remoteName == "" {
-						remoteName = "remote-ldc"
-					}
-					dstNodeID = "remote_ldc_" + sanitizeVirtualNodeSuffix(remoteName)
-					if !existingNodeIDs[dstNodeID] {
-						dto.Nodes = append(dto.Nodes, GraphNode{
-							ID:        dstNodeID,
-							Type:      NodeTypeRemoteLDC,
-							ParentID:  "ext_container",
-							Ancestors: []string{"ext_container"},
-							Depth:     1,
-							Name:      remoteName,
-							SortOrder: 9100,
-						})
-						existingNodeIDs[dstNodeID] = true
-					}
-					kind = EdgeKindExternalUnregistered
-					extSys = remoteName
-				default:
-					ensureExtContainer()
-					dstNodeID = "offline_provider_root"
-					if !existingNodeIDs[dstNodeID] {
-						dto.Nodes = append(dto.Nodes, GraphNode{
-							ID:        dstNodeID,
-							Type:      NodeTypeOfflineProvider,
-							ParentID:  "ext_container",
-							Ancestors: []string{"ext_container"},
-							Depth:     1,
-							Name:      "未上线 / 离线服务提供方",
-							SortOrder: 9200,
-						})
-						existingNodeIDs[dstNodeID] = true
-					}
-					kind = EdgeKindExternalUnregistered
-					extSys = "OFFLINE"
+				dstArchCopy := *dep.ProviderArchProcessID
+				dstArchPtr = &dstArchCopy
+				dstNodeID = fmt.Sprintf("proc_%d", dstArchCopy)
+				if srcArchCopy == dstArchCopy {
+					kind = EdgeKindIntraProcess
+				} else {
+					kind = EdgeKindCrossProcess
 				}
-
-				key := edgeKey{src: srcNodeID, dst: dstNodeID}
-				edge, exists := v2EdgeMap[key]
-				if !exists {
-					edge = &GraphEdge{
-						ID:             fmt.Sprintf("edge_phys_%s_%s", srcNodeID, dstNodeID),
-						Kind:           kind,
-						SourceNodeID:   srcNodeID,
-						TargetNodeID:   dstNodeID,
-						SrcProcessID:   &srcArchCopy,
-						DstProcessID:   dstArchPtr,
-						Services:       make([]EdgeServiceItem, 0),
-						ExternalSystem: extSys,
-					}
-					v2EdgeMap[key] = edge
+			case models.ProviderKindRemoteLDC:
+				ensureExtContainer()
+				remoteName := strings.TrimSpace(dep.RemoteNode)
+				if remoteName == "" {
+					remoteName = "remote-ldc"
 				}
-				alreadySvc := false
-				for _, item := range edge.Services {
-					if item.ServiceName == dep.ServiceName {
-						alreadySvc = true
-						break
-					}
-				}
-				if !alreadySvc {
-					edge.Services = append(edge.Services, EdgeServiceItem{
-						ServiceID:   dep.ServiceID,
-						ServiceName: dep.ServiceName,
+				dstNodeID = "remote_ldc_" + sanitizeVirtualNodeSuffix(remoteName)
+				if !existingNodeIDs[dstNodeID] {
+					dto.Nodes = append(dto.Nodes, GraphNode{
+						ID:        dstNodeID,
+						Type:      NodeTypeRemoteLDC,
+						ParentID:  "ext_container",
+						Ancestors: []string{"ext_container"},
+						Depth:     1,
+						Name:      remoteName,
+						SortOrder: 9100,
 					})
+					existingNodeIDs[dstNodeID] = true
 				}
+				kind = EdgeKindExternalUnregistered
+				extSys = remoteName
+			default:
+				ensureExtContainer()
+				dstNodeID = "offline_provider_root"
+				if !existingNodeIDs[dstNodeID] {
+					dto.Nodes = append(dto.Nodes, GraphNode{
+						ID:        dstNodeID,
+						Type:      NodeTypeOfflineProvider,
+						ParentID:  "ext_container",
+						Ancestors: []string{"ext_container"},
+						Depth:     1,
+						Name:      "未上线 / 离线服务提供方",
+						SortOrder: 9200,
+					})
+					existingNodeIDs[dstNodeID] = true
+				}
+				kind = EdgeKindExternalUnregistered
+				extSys = "OFFLINE"
 			}
 
-			v2Keys := make([]edgeKey, 0, len(v2EdgeMap))
-			for k := range v2EdgeMap {
-				v2Keys = append(v2Keys, k)
-			}
-			sort.Slice(v2Keys, func(i, j int) bool {
-				if v2Keys[i].src != v2Keys[j].src {
-					return v2Keys[i].src < v2Keys[j].src
+			key := edgeKey{src: srcNodeID, dst: dstNodeID}
+			edge, exists := v2EdgeMap[key]
+			if !exists {
+				edge = &GraphEdge{
+					ID:             fmt.Sprintf("edge_phys_%s_%s", srcNodeID, dstNodeID),
+					Kind:           kind,
+					SourceNodeID:   srcNodeID,
+					TargetNodeID:   dstNodeID,
+					SrcProcessID:   &srcArchCopy,
+					DstProcessID:   dstArchPtr,
+					Services:       make([]EdgeServiceItem, 0),
+					ExternalSystem: extSys,
 				}
-				return v2Keys[i].dst < v2Keys[j].dst
-			})
-			for _, k := range v2Keys {
-				dto.Edges = append(dto.Edges, *v2EdgeMap[k])
+				v2EdgeMap[key] = edge
+			}
+			alreadySvc := false
+			for _, item := range edge.Services {
+				if item.ServiceName == dep.ServiceName {
+					alreadySvc = true
+					break
+				}
+			}
+			if !alreadySvc {
+				edge.Services = append(edge.Services, EdgeServiceItem{
+					ServiceID:   dep.ServiceID,
+					ServiceName: dep.ServiceName,
+				})
 			}
 		}
 
-		if len(dto.Edges) > physicalMaxEdges {
-			dto.Edges = dto.Edges[:physicalMaxEdges]
-			dto.Truncated = true
-			dto.TruncationReason = "PHYSICAL_SCALE_GUARD_500_2000"
+		v2Keys := make([]edgeKey, 0, len(v2EdgeMap))
+		for k := range v2EdgeMap {
+			v2Keys = append(v2Keys, k)
 		}
+		sort.Slice(v2Keys, func(i, j int) bool {
+			if v2Keys[i].src != v2Keys[j].src {
+				return v2Keys[i].src < v2Keys[j].src
+			}
+			return v2Keys[i].dst < v2Keys[j].dst
+		})
+		for _, k := range v2Keys {
+			dto.Edges = append(dto.Edges, *v2EdgeMap[k])
+		}
+	}
+
+	if len(dto.Edges) > physicalMaxEdges {
+		dto.Edges = dto.Edges[:physicalMaxEdges]
+		dto.Truncated = true
+		dto.TruncationReason = "PHYSICAL_SCALE_GUARD_500_2000"
 	}
 
 	return nil

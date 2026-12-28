@@ -13,19 +13,9 @@ import (
 	"gorm.io/gorm"
 )
 
-func enableDiscoveryV2(t *testing.T, db *gorm.DB) {
-	t.Helper()
-	if err := db.Model(&models.ModuleSetting{}).
-		Where("setting_key = ?", "discovery.v2_enabled").
-		Update("setting_val", "true").Error; err != nil {
-		t.Fatalf("开启 discovery.v2_enabled 失败: %v", err)
-	}
-}
-
 func setupEnrollBaseDB(t *testing.T) *gorm.DB {
 	t.Helper()
 	db := testutil.SetupContractDB(t)
-	enableDiscoveryV2(t, db)
 	ResetEnrollRateLimiter()
 	return db
 }
@@ -345,18 +335,10 @@ func TestEnroll_NeverOverwritesManualFields_DisarmedNoDigestChange_AndArmAllSkip
 func TestEnroll_SharedBatchLimit422_Ambiguous422_LowConfidence422(t *testing.T) {
 	db := setupEnrollBaseDB(t)
 
-	// 1. 特性开关关闭时返 ErrDiscoveryV2Disabled (404)
-	_ = db.Model(&models.ModuleSetting{}).Where("setting_key = ?", "discovery.v2_enabled").Update("setting_val", "false").Error
 	agent := models.Agent{Name: "agent-guard", Endpoint: "10.0.4.1:8090", Scope: models.ScopeShared, Status: models.AgentStatusOnline}
 	_ = db.Create(&agent).Error
-	if _, err := Enroll(context.Background(), db, NewLiveDiscoveryService(db, nil), EnrollInput{
-		AgentID: agent.ID, Items: []EnrollItemInput{{ProcessKey: "x"}}, OperatorID: 1,
-	}); !errors.Is(err, ErrDiscoveryV2Disabled) {
-		t.Fatalf("v2_enabled=false 期望 ErrDiscoveryV2Disabled，实际: %v", err)
-	}
-	enableDiscoveryV2(t, db)
 
-	// 2. SHARED 批量上限 422 ENROLL_BATCH_LIMIT
+	// 1. SHARED 批量上限 422 ENROLL_BATCH_LIMIT
 	_ = db.Model(&models.ModuleSetting{}).Where("setting_key = ?", "discovery.enroll_batch_limit_shared").Update("setting_val", "2").Error
 	_, err := Enroll(context.Background(), db, NewLiveDiscoveryService(db, nil), EnrollInput{
 		AgentID:    agent.ID,

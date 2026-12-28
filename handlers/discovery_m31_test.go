@@ -208,9 +208,6 @@ func TestSC21_ZeroModelingQuickRecord_Stage1Attribution_Correlate_AndRadar(t *te
 	discovery.ResetQuickRecordIdempotencyCache()
 
 	r, db := setupRouterAndDB(t)
-	if err := db.Model(&models.ModuleSetting{}).Where("setting_key = ?", "discovery.v2_enabled").Update("setting_val", "true").Error; err != nil {
-		t.Fatalf("enable v2: %v", err)
-	}
 
 	adminUser := createTestUserInDB(t, db, "sc21_admin", config.AdminRole)
 	user1 := createTestUserInDB(t, db, "sc21_dev1", "developer")

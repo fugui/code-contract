@@ -101,9 +101,6 @@ func (r *PhysicalReconciler) ReconcileOnce(ctx context.Context) error {
 	if r == nil || r.db == nil || r.liveSvc == nil {
 		return nil
 	}
-	if !IsV2Enabled(r.db) {
-		return nil
-	}
 
 	var agentIDs []uint64
 	if err := r.db.Model(&models.Agent{}).
@@ -525,9 +522,6 @@ func (r *PhysicalReconciler) RunGCOnce(ctx context.Context) (GCResult, error) {
 	var out GCResult
 	if r == nil || r.db == nil {
 		return out, errors.New("discovery: nil db")
-	}
-	if !IsV2Enabled(r.db) {
-		return out, nil
 	}
 
 	gcDays := ReadIntSetting(r.db, "discovery.gc_days", DefaultGCDays)

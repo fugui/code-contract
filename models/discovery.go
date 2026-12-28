@@ -467,12 +467,6 @@ CREATE INDEX IF NOT EXISTS idx_contract_mod_svc_unclaimed ON contract_module_ser
 func ensureM30bDefaultSettings(db *gorm.DB) error {
 	defaults := []ModuleSetting{
 		{
-			SettingKey:  "discovery.v2_enabled",
-			SettingVal:  "true",
-			Description: "现网发现双态解耦 v2 开关（ADR-36 M55 起默认开启）",
-			UpdatedBy:   "system",
-		},
-		{
 			SettingKey:  "discovery.enroll_batch_limit_shared",
 			SettingVal:  "50",
 			Description: "SHARED 环境单次 Enroll 纳管进程数上限（1..200，默认 50）",
@@ -515,8 +509,12 @@ func ensureM30bDefaultSettings(db *gorm.DB) error {
 			UpdatedBy:   "system",
 		},
 	}
-	return db.Clauses(clause.OnConflict{
+	if err := db.Clauses(clause.OnConflict{
 		Columns:   []clause.Column{{Name: "setting_key"}},
 		DoNothing: true,
-	}).Create(&defaults).Error
+	}).Create(&defaults).Error; err != nil {
+		return err
+	}
+	// 幂等清理早期版本遗留的废弃灰度开关 discovery.v2_enabled（现网发现 V2 已转正为唯一实现）
+	return db.Where("setting_key = ?", "discovery.v2_enabled").Delete(&ModuleSetting{}).Error
 }

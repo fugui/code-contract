@@ -9,7 +9,6 @@ import (
 	"strings"
 
 	"code-contract/internal/server/topology/archsnap"
-	"code-contract/models"
 	"gorm.io/gorm"
 )
 
@@ -104,18 +103,6 @@ type TopologyGraphDTO struct {
 	TruncationReason string      `json:"truncation_reason,omitempty"`
 	DefaultCollapsed bool        `json:"default_collapsed,omitempty"`
 	ProcessNodeCount int         `json:"process_node_count,omitempty"`
-}
-
-func isDiscoveryV2Enabled(db *gorm.DB) bool {
-	if db == nil {
-		return true
-	}
-	var setting models.ModuleSetting
-	if err := db.Select("setting_val").Where("setting_key = ?", "discovery.v2_enabled").First(&setting).Error; err != nil {
-		return true
-	}
-	v := strings.TrimSpace(strings.ToLower(setting.SettingVal))
-	return v != "false" && v != "0"
 }
 
 func sanitizeVirtualNodeSuffix(raw string) string {

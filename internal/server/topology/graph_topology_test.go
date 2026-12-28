@@ -577,9 +577,6 @@ func TestBuildTopologyGraph_LogicalAndPhysicalContractLib(t *testing.T) {
 
 func TestBuildTopologyGraph_PhysicalV2_ZeroModulesDrawsProcessEdges_ExcludesPrivate_AndScaleGuard(t *testing.T) {
 	db := setupIsolatedTopologyDB(t)
-	if err := db.Model(&models.ModuleSetting{}).Where("setting_key = ?", "discovery.v2_enabled").Update("setting_val", "true").Error; err != nil {
-		t.Fatalf("enable v2: %v", err)
-	}
 
 	// 0 个 Module！完全依靠物理资产构建拓扑
 	aliceID := uint(21)
