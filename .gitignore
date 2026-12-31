@@ -35,3 +35,7 @@ frontend/coverage/
 
 # E2E 浏览器测试产物与截图
 e2e_browser_test/
+
+# TLA+ 模型检测运行态与离线工具缓存（禁止提交）
+specs/tla/states/
+tla2tools.jar

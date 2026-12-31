@@ -15,7 +15,7 @@ COMMON_SRCS     := $(shell find $(COMMON_DIR) -type f 2>/dev/null)
 FRONTEND_SRCS   := $(shell find $(FRONTEND_DIR) -type f -not -path "*/node_modules/*" -not -path "*/dist/*" 2>/dev/null) $(COMMON_SRCS)
 BACKEND_SRCS    := $(shell find . -type f \( -name "*.go" -o -name "go.mod" -o -name "go.sum" \) -not -path "*/$(FRONTEND_DIR)/*" -not -path "*/.git/*")
 
-.PHONY: all build install frontend backend agent clean clean-bin run test test-unit test-db-gc lint lint-arch lint-docs reset-db
+.PHONY: all build install frontend backend agent clean clean-bin run test test-unit test-db-gc lint lint-arch lint-docs verify-tla verify-tla-audit reset-db
 
 # 默认运行目标
 all: build
@@ -100,6 +100,14 @@ lint-arch:
 	node scripts/check-terminology-guard.mjs
 	node scripts/check-module-route-guard.mjs
 	node scripts/check-file-size-guard.mjs
+
+# 形式化验证：运行 TLA+ 模型检测（目标加固协议，需 JRE 11+ 与 tla2tools.jar）
+verify-tla:
+	@bash scripts/verify-tla.sh
+
+# 形式化审计：按当前 lease.go/recovery.go 现状运行 TLA+ 暴露真实并发反例
+verify-tla-audit:
+	@bash scripts/verify-tla.sh --audit
 
 # 清空本地 contract_* 业务数据并恢复内置检查规则与标准词库（保留 contract_settings 与平台共享表）
 reset-db:
