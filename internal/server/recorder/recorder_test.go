@@ -1391,3 +1391,93 @@ func TestStartSession_FailsFastOn503AndRollsBackLeases(t *testing.T) {
 	// 注：Go map 遍历顺序不固定，若 a1 先下发成功则必须被调用 /stop 释放本地租约
 	_ = stopCalled.Load()
 }
+
+func TestStartSession_AbortsOnMidFlightLeaseLoss(t *testing.T) {
+	db := setupIsolatedRecorderDB(t)
+	prod := models.PlatformArchElement{Identifier: "REC_TLA_PROD", NameCn: "租约竞态测试产品", NameEn: "REC_TLA_PROD", Type: models.ArchElemTypeProduct}
+	if err := db.Create(&prod).Error; err != nil {
+		t.Fatalf("create prod: %v", err)
+	}
+	_ = testutil.EnsureDefaultVersion(t, db, prod.ID)
+	pgrp := models.ArchProcessGroup{ProductID: prod.ID, Code: "PGRP_TLA", Name: "TLA组"}
+	db.Create(&pgrp)
+	ap := models.ArchProcess{ProductID: prod.ID, GroupID: models.Uint64Ptr(pgrp.ID), Code: "tla-srv", Name: "TLA服务", DefaultListenPort: 9201}
+	db.Create(&ap)
+
+	// 预先创建新会话 s2，模拟 s1 处于 PENDING 并正在 /sync 途中时租约被强解并由 s2 接管
+	s2 := models.RecordingSession{
+		ProductID:        prod.ID,
+		SessionNo:        "REC-TLA-S2-TAKEOVER",
+		Name:             "S2Takeover",
+		Scope:            models.ScopeShared,
+		OwnerID:          1,
+		Status:           models.SessionStatusRecording,
+		TargetProcessIDs: datatypes.JSON([]byte("[]")),
+		CreatedBy:        1,
+	}
+	if err := db.Create(&s2).Error; err != nil {
+		t.Fatalf("create s2: %v", err)
+	}
+
+	var agentID uint64
+	var stopCalled atomic.Bool
+	agentSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.URL.Path == "/agent/v1/monitors/sync":
+			// 复现 TLC 6 步 NoStolenProbe 反例竞态窗口：强解 s1 并让 s2 抢占 a1
+			_ = hub.ForceUnlockAgentLease(context.Background(), db, agentID, 1, "concurrent-evict")
+			_ = hub.AcquireAgentLeases(context.Background(), db, []uint64{agentID}, models.AgentLeaseRecording, s2.ID, 1, 30*time.Second)
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{"diagnostics": []any{}})
+		case strings.HasSuffix(r.URL.Path, "/stop"):
+			stopCalled.Store(true)
+			w.WriteHeader(http.StatusOK)
+		default:
+			w.WriteHeader(http.StatusOK)
+		}
+	}))
+	defer agentSrv.Close()
+
+	a1 := models.Agent{ProductID: prod.ID, Name: "a-tla", Endpoint: agentSrv.URL, Scope: models.ScopeShared, Status: models.AgentStatusOnline}
+	if err := db.Create(&a1).Error; err != nil {
+		t.Fatalf("create a1: %v", err)
+	}
+	agentID = a1.ID
+
+	p1 := models.Process{AgentID: a1.ID, ArchProcessID: ap.ID, EffectiveListenPort: 9201}
+	if err := db.Create(&p1).Error; err != nil {
+		t.Fatalf("create p1: %v", err)
+	}
+
+	orch := NewOrchestrator(db, nil)
+	_, err := orch.StartSession(context.Background(), StartSessionReq{
+		ProductID:        prod.ID,
+		Name:             "S1EvictedDuringSync",
+		Scope:            models.ScopeShared,
+		TargetProcessIDs: []uint64{p1.ID},
+		MaxDurationSec:   60,
+	}, 1, true)
+	if !errors.Is(err, hub.ErrAgentLeaseLost) {
+		t.Fatalf("expected hub.ErrAgentLeaseLost, got %v", err)
+	}
+
+	if !stopCalled.Load() {
+		t.Fatalf("expected /stop called to rollback synced agent after mid-flight lease loss")
+	}
+
+	var s1 models.RecordingSession
+	if err := db.Where("name = ?", "S1EvictedDuringSync").First(&s1).Error; err != nil {
+		t.Fatalf("load s1: %v", err)
+	}
+	if s1.Status != models.SessionStatusFailed {
+		t.Fatalf("expected s1 status FAILED, got %s", s1.Status)
+	}
+
+	var refreshedA1 models.Agent
+	if err := db.First(&refreshedA1, a1.ID).Error; err != nil {
+		t.Fatalf("reload a1: %v", err)
+	}
+	if refreshedA1.LeaseType != models.AgentLeaseRecording || refreshedA1.LeaseRefID == nil || *refreshedA1.LeaseRefID != s2.ID {
+		t.Fatalf("expected a1 lease to remain with s2 (%d), got type=%q ref=%v", s2.ID, refreshedA1.LeaseType, refreshedA1.LeaseRefID)
+	}
+}

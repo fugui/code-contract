@@ -341,6 +341,32 @@ func (s *AgentServer) Shutdown(ctx context.Context) error {
 // PurgeAll 清空所有监控、取消重放、卸载 CSG 仿真桩并释放本地排他租约（重置传输驱动保持可复用，并清空 armedDigest 以便主控心跳自动重布防）
 func (s *AgentServer) PurgeAll() {
 	s.mu.Lock()
+	sim := s.purgeAllLocked()
+	s.mu.Unlock()
+
+	s.finishPurgeCleanup(sim)
+}
+
+// PurgeIfMatch 仅当当前活跃租约与期望 (expectedType, expectedRef) 一致时才执行原子清理（Fencing Purge）。
+// 在同一把 s.mu 锁内完成校验与状态复位，消除与并发 handleSyncMonitors 的 TOCTOU 窗口。
+func (s *AgentServer) PurgeIfMatch(expectedType string, expectedRef uint64) (purged bool, skippedReason string) {
+	s.mu.Lock()
+	if s.activeLeaseType == "" {
+		s.mu.Unlock()
+		return false, "idle"
+	}
+	if (expectedType != "" && s.activeLeaseType != expectedType) || (expectedRef > 0 && s.activeRefID != expectedRef) {
+		s.mu.Unlock()
+		return false, "lease_mismatch"
+	}
+	sim := s.purgeAllLocked()
+	s.mu.Unlock()
+
+	s.finishPurgeCleanup(sim)
+	return true, ""
+}
+
+func (s *AgentServer) purgeAllLocked() *csg.SimController {
 	if s.ebpfMgr != nil {
 		s.ebpfMgr.PurgeAllMonitors()
 	}
@@ -367,8 +393,10 @@ func (s *AgentServer) PurgeAll() {
 	if s.obsBuffer != nil {
 		s.obsBuffer.ResetAll()
 	}
-	s.mu.Unlock()
+	return sim
+}
 
+func (s *AgentServer) finishPurgeCleanup(sim *csg.SimController) {
 	s.setNoiseFilter(nil)
 	s.closeActiveEventClient()
 	s.finishCSGSim(sim, 0)
@@ -1455,9 +1483,52 @@ func (s *AgentServer) handleCancelReplay(w http.ResponseWriter, r *http.Request)
 }
 
 func (s *AgentServer) handlePurge(w http.ResponseWriter, r *http.Request) {
-	log.Printf("[Agent] [HTTP] 收到强制清理与复位请求 (Purge, RemoteAddr: %s)", r.RemoteAddr)
-	s.PurgeAll()
+	targetType := strings.TrimSpace(r.Header.Get(agentproto.HeaderExpectedLeaseType))
+	targetRefStr := strings.TrimSpace(r.Header.Get(agentproto.HeaderExpectedLeaseRef))
+
 	w.Header().Set("Content-Type", "application/json")
+	// 未携带期望租约头时保持兼容：执行无条件手动清理与复位
+	if targetType == "" && targetRefStr == "" {
+		log.Printf("[Agent] [HTTP] 收到强制清理与复位请求 (Purge, RemoteAddr: %s)", r.RemoteAddr)
+		s.PurgeAll()
+		_ = json.NewEncoder(w).Encode(map[string]interface{}{
+			"purged": true,
+		})
+		return
+	}
+
+	var targetRef uint64
+	if targetRefStr != "" {
+		parsed, err := strconv.ParseUint(targetRefStr, 10, 64)
+		if err != nil {
+			http.Error(w, "Invalid X-Expected-Lease-Ref header", http.StatusBadRequest)
+			return
+		}
+		targetRef = parsed
+	}
+
+	purged, reason := s.PurgeIfMatch(targetType, targetRef)
+	if !purged && reason == "lease_mismatch" {
+		log.Printf("[Agent] [HTTP] 忽略过期 Fencing Purge 请求: target=(%s,%d) RemoteAddr=%s", targetType, targetRef, r.RemoteAddr)
+		w.WriteHeader(http.StatusConflict)
+		_ = json.NewEncoder(w).Encode(map[string]interface{}{
+			"purged":  false,
+			"skipped": true,
+			"reason":  reason,
+		})
+		return
+	}
+	if !purged {
+		log.Printf("[Agent] [HTTP] 跳过 Fencing Purge 请求 (reason=%s): target=(%s,%d) RemoteAddr=%s", reason, targetType, targetRef, r.RemoteAddr)
+		_ = json.NewEncoder(w).Encode(map[string]interface{}{
+			"purged":  false,
+			"skipped": true,
+			"reason":  reason,
+		})
+		return
+	}
+
+	log.Printf("[Agent] [HTTP] Fencing Purge 已命中并完成清理: target=(%s,%d) RemoteAddr=%s", targetType, targetRef, r.RemoteAddr)
 	_ = json.NewEncoder(w).Encode(map[string]interface{}{
 		"purged": true,
 	})

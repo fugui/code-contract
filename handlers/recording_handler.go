@@ -152,7 +152,7 @@ func StartRecordingSession(c *gin.Context) {
 			return
 		}
 		var leaseErr *hub.LeaseConflictError
-		if errors.As(err, &leaseErr) || strings.Contains(err.Error(), "already leased") || strings.Contains(err.Error(), "409") {
+		if errors.As(err, &leaseErr) || errors.Is(err, hub.ErrAgentLeaseLost) || strings.Contains(err.Error(), "already leased") || strings.Contains(err.Error(), "409") {
 			c.JSON(http.StatusConflict, gin.H{"error": err.Error()})
 			return
 		}

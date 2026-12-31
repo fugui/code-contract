@@ -55,7 +55,7 @@ METADIR="$(mktemp -d -t tlc-metadir.XXXXXX)"
 trap 'rm -rf "$METADIR"' EXIT
 
 if [[ "$MODE" == "audit" ]]; then
-  echo "[verify-tla] AUDIT 模式：按当前 lease.go/recovery.go 现状检测（预期会暴露真实并发反例，退出非 0 属正常现象）"
+  echo "[verify-tla] AUDIT 模式：验证当前 lease.go/recovery.go/orchestrator.go 实现映射配置 (${CFG_FILE})"
 else
   echo "[verify-tla] TARGET 模式：检测目标加固协议 (${CFG_FILE})"
 fi

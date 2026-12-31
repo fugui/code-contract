@@ -1105,3 +1105,104 @@ func TestHandleSyncMonitors_503JSONDiagnosticsAndLeaseRollback(t *testing.T) {
 		t.Fatalf("expected stop alert log for missing TCP tracepoints and TCP-In=0, got logs: %v", logLines)
 	}
 }
+
+func TestAgentServer_PurgeFencing_RejectsStaleLeaseAndPurgesMatch(t *testing.T) {
+	srv, err := NewAgentServer(AgentServerConfig{
+		ListenAddr: "127.0.0.1:0",
+		ClaimCode:  "fence-claim",
+	})
+	if err != nil {
+		t.Fatalf("NewAgentServer failed: %v", err)
+	}
+	defer func() { _ = srv.Shutdown(context.Background()) }()
+
+	mux := http.NewServeMux()
+	srv.registerRoutes(mux)
+
+	postPurge := func(leaseType, leaseRef string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodPost, "/agent/v1/purge", nil)
+		req.RemoteAddr = "127.0.0.1:12345"
+		req.Header.Set(agentproto.HeaderClaimCode, "fence-claim")
+		if leaseType != "" {
+			req.Header.Set(agentproto.HeaderExpectedLeaseType, leaseType)
+		}
+		if leaseRef != "" {
+			req.Header.Set(agentproto.HeaderExpectedLeaseRef, leaseRef)
+		}
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, req)
+		return rec
+	}
+
+	// 模拟新会话 (RECORDING, 200) 已接管本机并挂载探针
+	srv.mu.Lock()
+	srv.activeLeaseType = "RECORDING"
+	srv.activeRefID = 200
+	srv.armedDigest = "digest-200"
+	srv.mu.Unlock()
+
+	// 1. 迟到的旧会话 (RECORDING, 100) Fencing Purge 必须返回 409 并保留新会话租约
+	recStale := postPurge("RECORDING", "100")
+	if recStale.Code != http.StatusConflict {
+		t.Fatalf("expected 409 for stale fencing purge, got %d: %s", recStale.Code, recStale.Body.String())
+	}
+	var staleBody map[string]any
+	if err := json.Unmarshal(recStale.Body.Bytes(), &staleBody); err != nil {
+		t.Fatalf("unmarshal stale body: %v", err)
+	}
+	if staleBody["purged"] != false || staleBody["skipped"] != true || staleBody["reason"] != "lease_mismatch" {
+		t.Fatalf("unexpected stale purge body: %+v", staleBody)
+	}
+	if lt, ref := srv.ActiveLease(); lt != "RECORDING" || ref != 200 {
+		t.Fatalf("stale purge must preserve active lease (RECORDING, 200), got (%q, %d)", lt, ref)
+	}
+
+	// 2. 匹配的 Fencing Purge (RECORDING, 200) 必须返回 200 并清理租约
+	recMatch := postPurge("RECORDING", "200")
+	if recMatch.Code != http.StatusOK {
+		t.Fatalf("expected 200 for matching fencing purge, got %d: %s", recMatch.Code, recMatch.Body.String())
+	}
+	var matchBody map[string]any
+	if err := json.Unmarshal(recMatch.Body.Bytes(), &matchBody); err != nil {
+		t.Fatalf("unmarshal match body: %v", err)
+	}
+	if matchBody["purged"] != true {
+		t.Fatalf("expected purged=true for matching purge, got %+v", matchBody)
+	}
+	if lt, ref := srv.ActiveLease(); lt != "" || ref != 0 {
+		t.Fatalf("expected active lease cleared after matching purge, got (%q, %d)", lt, ref)
+	}
+
+	// 3. 空闲状态下重复携带期望租约头 -> 幂等跳过 (200 purged=false, skipped=true)
+	recIdle := postPurge("RECORDING", "200")
+	if recIdle.Code != http.StatusOK {
+		t.Fatalf("expected 200 for idle fencing purge, got %d: %s", recIdle.Code, recIdle.Body.String())
+	}
+	var idleBody map[string]any
+	if err := json.Unmarshal(recIdle.Body.Bytes(), &idleBody); err != nil {
+		t.Fatalf("unmarshal idle body: %v", err)
+	}
+	if idleBody["purged"] != false || idleBody["skipped"] != true {
+		t.Fatalf("expected purged=false skipped=true on idle fencing purge, got %+v", idleBody)
+	}
+
+	// 4. 非法期望租约 Ref 头 -> 400 Bad Request
+	recBad := postPurge("RECORDING", "not-a-number")
+	if recBad.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for invalid expected lease ref, got %d", recBad.Code)
+	}
+
+	// 5. 不携带期望租约头的手动 Purge 仍保持无条件清理兼容
+	srv.mu.Lock()
+	srv.activeLeaseType = "RECORDING"
+	srv.activeRefID = 300
+	srv.mu.Unlock()
+
+	recUncond := postPurge("", "")
+	if recUncond.Code != http.StatusOK {
+		t.Fatalf("expected 200 for unconditional purge, got %d: %s", recUncond.Code, recUncond.Body.String())
+	}
+	if lt, ref := srv.ActiveLease(); lt != "" || ref != 0 {
+		t.Fatalf("expected unconditional purge to clear lease, got (%q, %d)", lt, ref)
+	}
+}

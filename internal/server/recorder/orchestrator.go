@@ -453,6 +453,21 @@ func (o *Orchestrator) StartSession(
 			ObservationSampleRate:     req.ObservationSampleRate,
 			ObservationNoiseRules:     req.ObservationNoiseRules,
 		}
+		// 下发前二次核验 DB 租约仍归属当前会话且未过期（防 PENDING 窗口过期/强解后覆盖新会话探针）
+		if leaseErr := hub.VerifyAgentLeases(ctx, o.db, agentIDs, models.AgentLeaseRecording, session.ID); leaseErr != nil {
+			for _, prevAgt := range syncedAgents {
+				_, _ = o.callAgentStop(context.Background(), prevAgt, session.ID)
+			}
+			_ = o.db.WithContext(ctx).Model(&models.RecordingSession{}).
+				Where("id = ? AND status = ?", session.ID, models.SessionStatusPending).
+				Updates(map[string]interface{}{
+					"status":      models.SessionStatusFailed,
+					"stop_reason": leaseErr.Error(),
+				}).Error
+			_ = hub.ReleaseAgentLeases(context.Background(), o.db, agentIDs, models.AgentLeaseRecording, session.ID)
+			log.Printf("[Orchestrator] 警告: 录制会话 %d 下发前租约已失效或被接管，已中止启动并回滚", session.ID)
+			return nil, leaseErr
+		}
 		diags, syncErr := o.callAgentSync(ctx, agt, syncReq)
 		if syncErr != nil {
 			if len(diags) > 0 {
@@ -487,12 +502,38 @@ func (o *Orchestrator) StartSession(
 	session.StartedAt = &startedAt
 	session.ProcessDiagnostics = datatypes.JSON(diagBytes)
 
-	if err := o.db.WithContext(ctx).Model(session).Updates(map[string]interface{}{
-		"status":              models.SessionStatusRecording,
-		"started_at":          session.StartedAt,
-		"process_diagnostics": session.ProcessDiagnostics,
-	}).Error; err != nil {
+	if err := o.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if leaseErr := hub.VerifyAgentLeasesTx(tx, agentIDs, models.AgentLeaseRecording, session.ID, startedAt); leaseErr != nil {
+			return leaseErr
+		}
+		res := tx.Model(&models.RecordingSession{}).
+			Where("id = ? AND status = ?", session.ID, models.SessionStatusPending).
+			Updates(map[string]interface{}{
+				"status":              models.SessionStatusRecording,
+				"started_at":          session.StartedAt,
+				"process_diagnostics": session.ProcessDiagnostics,
+			})
+		if res.Error != nil {
+			return res.Error
+		}
+		if res.RowsAffected == 0 {
+			return hub.ErrAgentLeaseLost
+		}
+		return nil
+	}); err != nil {
+		for _, prevAgt := range syncedAgents {
+			_, _ = o.callAgentStop(context.Background(), prevAgt, session.ID)
+		}
+		_ = o.db.WithContext(ctx).Model(&models.RecordingSession{}).
+			Where("id = ? AND status = ?", session.ID, models.SessionStatusPending).
+			Updates(map[string]interface{}{
+				"status":      models.SessionStatusFailed,
+				"stop_reason": err.Error(),
+			}).Error
 		_ = hub.ReleaseAgentLeases(context.Background(), o.db, agentIDs, models.AgentLeaseRecording, session.ID)
+		if errors.Is(err, hub.ErrAgentLeaseLost) {
+			return nil, err
+		}
 		return nil, fmt.Errorf("更新录制会话状态失败: %w", err)
 	}
 
