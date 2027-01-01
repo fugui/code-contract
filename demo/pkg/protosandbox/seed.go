@@ -2,12 +2,15 @@ package protosandbox
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 
+	"code-common/backend/depttree"
 	"code-contract/config"
 	"code-contract/internal/server/gitclient"
 	"code-contract/models"
@@ -53,13 +56,14 @@ func SeedSandboxDB(ctx context.Context, db *gorm.DB, fixtures []RepoFixture, opt
 	}
 	summary := &SeedSummary{}
 
-	dept, user, err := ensureSandboxDeptAndUser(ctx, db)
+	org, err := ensureSandboxOrgAndUsers(ctx, db)
 	if err != nil {
 		return nil, err
 	}
+	user := org.ownerOrDefault("zhangmingyuan")
 
-	// 0. 先播种 SANDBOX_DEMO 产品与 SBX_* 子系统，使后续 repositories.subsystem_id 可直接指向真实子系统
-	productEl, subByCode, fgBySubCode, err := ensureSandboxTreeBase(ctx, db, user.ID, summary)
+	// 0. 先播种 SANDBOX_DEMO 产品与 SBX_* 子系统（按 parent_id 隔离，不与 CODE_SANDBOX 的同名子系统冲突）
+	productEl, subByCode, fgBySubCode, err := ensureSandboxTreeBase(ctx, db, org, summary)
 	if err != nil {
 		return nil, err
 	}
@@ -74,7 +78,7 @@ func SeedSandboxDB(ctx context.Context, db *gorm.DB, fixtures []RepoFixture, opt
 		"SBX-TOOLS":    "SBX_PLATFORM",
 	}
 
-	// 1. 播种平台 repositories 表（仅 sandbox-* 命名空间，已分配子系统的仓写入 subsystem_id）
+	// 1. 播种平台 repositories 表（仅 sandbox-* 命名空间，按领域精确分配部门、负责人与相关成员）
 	repoIDByName := make(map[string]uint, len(fixtures))
 	for _, fx := range fixtures {
 		sg := strings.TrimSpace(fx.ServiceGroup)
@@ -89,19 +93,26 @@ func SeedSandboxDB(ctx context.Context, db *gorm.DB, fixtures []RepoFixture, opt
 			}
 		}
 
+		assign := resolveRepoOrgAssignment(fx.Name, sg, org)
+		memberRaw, mErr := json.Marshal(assign.memberIDs)
+		if mErr != nil {
+			return nil, fmt.Errorf("序列化仓库 %s related_members 失败: %w", fx.Name, mErr)
+		}
+
 		var existing models.Repository
 		findErr := db.WithContext(ctx).Where("name = ?", fx.Name).First(&existing).Error
 		if errors.Is(findErr, gorm.ErrRecordNotFound) {
 			rec := models.Repository{
-				DepartmentID: &dept.ID,
-				SubsystemID:  subIDPtr,
-				Name:         fx.Name,
-				URL:          fx.RepoURL(),
-				HTTPURL:      fx.RepoURL(),
-				OwnerID:      user.ID,
-				Branch:       fx.Branch,
-				ServiceGroup: sg,
-				IsActive:     true,
+				DepartmentID:   &assign.deptID,
+				SubsystemID:    subIDPtr,
+				Name:           fx.Name,
+				URL:            fx.RepoURL(),
+				HTTPURL:        fx.RepoURL(),
+				OwnerID:        assign.ownerID,
+				Branch:         fx.Branch,
+				ServiceGroup:   sg,
+				RelatedMembers: datatypes.JSON(memberRaw),
+				IsActive:       true,
 			}
 			if cErr := db.WithContext(ctx).Create(&rec).Error; cErr != nil {
 				return nil, fmt.Errorf("创建平台仓 %s 失败: %w", fx.Name, cErr)
@@ -115,14 +126,15 @@ func SeedSandboxDB(ctx context.Context, db *gorm.DB, fixtures []RepoFixture, opt
 				return nil, fmt.Errorf("平台已有同名非沙箱仓库 %s", fx.Name)
 			}
 			if uErr := db.WithContext(ctx).Model(&existing).Updates(map[string]any{
-				"department_id": dept.ID,
-				"subsystem_id":  subIDPtr,
-				"url":           fx.RepoURL(),
-				"http_url":      fx.RepoURL(),
-				"owner_id":      user.ID,
-				"branch":        fx.Branch,
-				"service_group": sg,
-				"is_active":     true,
+				"department_id":   assign.deptID,
+				"subsystem_id":    subIDPtr,
+				"url":             fx.RepoURL(),
+				"http_url":        fx.RepoURL(),
+				"owner_id":        assign.ownerID,
+				"branch":          fx.Branch,
+				"service_group":   sg,
+				"related_members": datatypes.JSON(memberRaw),
+				"is_active":       true,
 			}).Error; uErr != nil {
 				return nil, fmt.Errorf("更新平台仓 %s 失败: %w", fx.Name, uErr)
 			}
@@ -131,8 +143,8 @@ func SeedSandboxDB(ctx context.Context, db *gorm.DB, fixtures []RepoFixture, opt
 		}
 	}
 
-	// 2. 播种逻辑模块（含直挂子系统样本、公共 N:M 模块与 artifacts/repo_id 元数据）、服务、依赖及可选物理绑定
-	if err := seedSandboxArchitecture(ctx, db, user.ID, productEl, subByCode, fgBySubCode, repoIDByName, opts.SeedBindings, summary); err != nil {
+	// 2. 播种逻辑模块（含直挂子系统样本、公共 N:M 模块、owner/fd_code/related_developers 与 artifacts/repo_id 元数据）、服务、依赖及可选物理绑定
+	if err := seedSandboxArchitecture(ctx, db, org, productEl, subByCode, fgBySubCode, repoIDByName, opts.SeedBindings, summary); err != nil {
 		return nil, err
 	}
 
@@ -154,42 +166,262 @@ func SeedSandboxDB(ctx context.Context, db *gorm.DB, fixtures []RepoFixture, opt
 	return summary, nil
 }
 
-func ensureSandboxDeptAndUser(ctx context.Context, db *gorm.DB) (models.Department, models.User, error) {
-	var dept models.Department
-	if err := db.WithContext(ctx).Order("id ASC").First(&dept).Error; err != nil {
-		if !errors.Is(err, gorm.ErrRecordNotFound) {
-			return dept, models.User{}, fmt.Errorf("查询部门失败: %w", err)
-		}
-		dept = models.Department{Name: "SBX-DEV"}
-		if cErr := db.WithContext(ctx).Create(&dept).Error; cErr != nil {
-			return dept, models.User{}, fmt.Errorf("创建默认部门失败: %w", cErr)
-		}
-	}
-
-	var user models.User
-	if err := db.WithContext(ctx).Order("id ASC").First(&user).Error; err != nil {
-		if !errors.Is(err, gorm.ErrRecordNotFound) {
-			return dept, user, fmt.Errorf("查询用户失败: %w", err)
-		}
-		deptID := dept.ID
-		user = models.User{
-			Username:     "sandbox_bot",
-			Name:         "Sandbox Bot",
-			Email:        "sandbox_bot@code-contract.local",
-			Password:     "!sandbox-disabled!",
-			IsActive:     true,
-			DepartmentID: &deptID,
-		}
-		if cErr := db.WithContext(ctx).Create(&user).Error; cErr != nil {
-			return dept, user, fmt.Errorf("创建默认用户失败: %w", cErr)
-		}
-	}
-	return dept, user, nil
+type sandboxOrg struct {
+	deptsByCode map[string]models.Department
+	usersByName map[string]models.User
+	fallbackID  uint
+	fallbackDep uint
 }
 
+func (o *sandboxOrg) ownerOrDefault(username string) models.User {
+	if u, ok := o.usersByName[username]; ok && u.ID > 0 {
+		return u
+	}
+	for _, u := range o.usersByName {
+		if u.ID > 0 {
+			return u
+		}
+	}
+	return models.User{ID: o.fallbackID}
+}
+
+func (o *sandboxOrg) deptOrDefault(code string) models.Department {
+	if d, ok := o.deptsByCode[code]; ok && d.ID > 0 {
+		return d
+	}
+	if d, ok := o.deptsByCode["SBX_ORG"]; ok && d.ID > 0 {
+		return d
+	}
+	return models.Department{ID: o.fallbackDep}
+}
+
+type repoOrgAssignment struct {
+	deptID    uint
+	ownerID   uint
+	memberIDs []uint
+}
+
+func resolveRepoOrgAssignment(repoName, serviceGroup string, org *sandboxOrg) repoOrgAssignment {
+	type rule struct {
+		deptCode string
+		owner    string
+		members  []string
+	}
+	byRepo := map[string]rule{
+		"sandbox-common-base":     {"SBX_ORG", "zhangmingyuan", []string{"zhangmingyuan", "linzhiyuan", "zhoujiahe"}},
+		"sandbox-order-gateway":   {"SBX_TEAM_GW", "suqinglan", []string{"suqinglan", "zhaozimo", "zhoujiahe"}},
+		"sandbox-account-svc":     {"SBX_TEAM_ACCOUNT", "guchangan", []string{"guchangan", "hemingze", "zhoujiahe"}},
+		"sandbox-inventory-svc":   {"SBX_TEAM_INVENTORY", "xieyunshu", []string{"xieyunshu", "linqingya", "zhoujiahe"}},
+		"sandbox-payment-alipay":  {"SBX_TEAM_PAYMENT", "songqinghuan", []string{"songqinghuan", "gaoyuchen", "zhoujiahe"}},
+		"sandbox-payment-wechat":  {"SBX_TEAM_PAYMENT", "gaoyuchen", []string{"gaoyuchen", "songqinghuan", "zhoujiahe"}},
+		"sandbox-fab-motion":      {"SBX_TEAM_MOTION", "chenxinghe", []string{"chenxinghe", "wangsiyuan", "linzhiyuan"}},
+		"sandbox-fab-optics":      {"SBX_DEPT_EQUIP", "linzhiyuan", []string{"linzhiyuan", "chenxinghe"}},
+		"sandbox-fab-sensor-copy": {"SBX_TEAM_MOTION", "wangsiyuan", []string{"wangsiyuan", "chenxinghe"}},
+		"sandbox-fab-broken":      {"SBX_DEPT_EQUIP", "wangsiyuan", []string{"wangsiyuan", "linzhiyuan"}},
+		"sandbox-3m-legacy":       {"SBX_DEPT_EQUIP", "linzhiyuan", []string{"linzhiyuan"}},
+		"sandbox-no-proto-app":    {"SBX_TEAM_RISK", "shenmobai", []string{"shenmobai", "wumingzhe"}},
+		"sandbox-unassigned-svc":  {"SBX_ORG", "sandbox-bot", []string{"sandbox-bot"}},
+		"sandbox-missing-cache":   {"SBX_TEAM_GW", "zhaozimo", []string{"zhaozimo", "suqinglan"}},
+	}
+	r, ok := byRepo[repoName]
+	if !ok {
+		switch serviceGroup {
+		case "SBX-TRADE":
+			r = rule{"SBX_TEAM_GW", "suqinglan", []string{"suqinglan", "zhaozimo"}}
+		case "SBX-ASSET":
+			r = rule{"SBX_TEAM_ACCOUNT", "guchangan", []string{"guchangan", "hemingze"}}
+		case "SBX-FULFILL":
+			r = rule{"SBX_TEAM_INVENTORY", "xieyunshu", []string{"xieyunshu", "linqingya"}}
+		case "SBX-PAYMENT":
+			r = rule{"SBX_TEAM_PAYMENT", "songqinghuan", []string{"songqinghuan", "gaoyuchen"}}
+		case "SBX-FAB":
+			r = rule{"SBX_TEAM_MOTION", "chenxinghe", []string{"chenxinghe", "wangsiyuan"}}
+		case "SBX-TOOLS":
+			r = rule{"SBX_TEAM_RISK", "shenmobai", []string{"shenmobai", "wumingzhe"}}
+		default:
+			r = rule{"SBX_ORG", "zhangmingyuan", []string{"zhangmingyuan"}}
+		}
+	}
+	dept := org.deptOrDefault(r.deptCode)
+	owner := org.ownerOrDefault(r.owner)
+	seen := make(map[uint]bool, len(r.members))
+	members := make([]uint, 0, len(r.members))
+	for _, uname := range r.members {
+		u := org.ownerOrDefault(uname)
+		if u.ID > 0 && !seen[u.ID] {
+			seen[u.ID] = true
+			members = append(members, u.ID)
+		}
+	}
+	return repoOrgAssignment{deptID: dept.ID, ownerID: owner.ID, memberIDs: members}
+}
+
+// ensureSandboxOrgAndUsers 复用 code-sandbox 已建好的 SBX_* 三级部门树与 @sandbox.local 人员；
+// 若在空白隔离库中不存在，则按 depttree 规范幂等创建。
+func ensureSandboxOrgAndUsers(ctx context.Context, db *gorm.DB) (*sandboxOrg, error) {
+	org := &sandboxOrg{
+		deptsByCode: make(map[string]models.Department),
+		usersByName: make(map[string]models.User),
+	}
+
+	deptDefs := []struct {
+		code       string
+		name       string
+		parentCode string
+		level      int
+		leaderEmp  string
+	}{
+		{"SBX_ORG", "仿真研发中心", "", 0, "SBX1001"},
+		{"SBX_DEPT_EQUIP", "精密装备软件部", "SBX_ORG", 1, "SBX1002"},
+		{"SBX_TEAM_MOTION", "运动控制研发组", "SBX_DEPT_EQUIP", 2, "SBX1003"},
+		{"SBX_DEPT_TRADE", "核心交易平台部", "SBX_ORG", 1, "SBX1004"},
+		{"SBX_TEAM_GW", "交易网关研发组", "SBX_DEPT_TRADE", 2, "SBX1005"},
+		{"SBX_TEAM_ACCOUNT", "账户资产研发组", "SBX_DEPT_TRADE", 2, "SBX1013"},
+		{"SBX_TEAM_INVENTORY", "库存履约研发组", "SBX_DEPT_TRADE", 2, "SBX1014"},
+		{"SBX_TEAM_PAYMENT", "支付渠道研发组", "SBX_DEPT_TRADE", 2, "SBX1015"},
+		{"SBX_DEPT_RISK", "智能风控研发部", "SBX_ORG", 1, "SBX1007"},
+		{"SBX_TEAM_RISK", "风控引擎研发组", "SBX_DEPT_RISK", 2, "SBX1008"},
+	}
+
+	for _, sp := range deptDefs {
+		var dept models.Department
+		err := db.WithContext(ctx).Where("dept_code = ?", sp.code).First(&dept).Error
+		var parentID *uint
+		parentIDPath := ""
+		parentDeptPath := ""
+		if sp.parentCode != "" {
+			if p, ok := org.deptsByCode[sp.parentCode]; ok {
+				pid := p.ID
+				parentID = &pid
+				parentIDPath = p.IDPath
+				parentDeptPath = p.DeptPath
+			}
+		}
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			dept = models.Department{
+				Name:      sp.name,
+				DeptCode:  sp.code,
+				ParentID:  parentID,
+				Level:     sp.level,
+				ExtSource: "sandbox",
+			}
+			if cErr := db.WithContext(ctx).Create(&dept).Error; cErr != nil {
+				return nil, fmt.Errorf("创建沙箱部门 %s 失败: %w", sp.code, cErr)
+			}
+			idPath := depttree.BuildIDPath(parentIDPath, dept.ID)
+			deptPath := depttree.BuildDeptPath(parentDeptPath, sp.name)
+			if uErr := db.WithContext(ctx).Model(&dept).Updates(map[string]any{
+				"id_path":   idPath,
+				"dept_path": deptPath,
+			}).Error; uErr != nil {
+				return nil, fmt.Errorf("更新沙箱部门 %s 路径失败: %w", sp.code, uErr)
+			}
+			dept.IDPath = idPath
+			dept.DeptPath = deptPath
+		} else if err != nil {
+			return nil, fmt.Errorf("查询沙箱部门 %s 失败: %w", sp.code, err)
+		}
+		org.deptsByCode[sp.code] = dept
+		if org.fallbackDep == 0 {
+			org.fallbackDep = dept.ID
+		}
+	}
+
+	userDefs := []struct {
+		username string
+		name     string
+		empID    string
+		uniqueID string
+		deptCode string
+	}{
+		{"sandbox-bot", "沙箱机器人", "SBX1000", "sbx-u-1000", "SBX_ORG"},
+		{"zhangmingyuan", "张明远", "SBX1001", "sbx-u-1001", "SBX_ORG"},
+		{"linzhiyuan", "林致远", "SBX1002", "sbx-u-1002", "SBX_DEPT_EQUIP"},
+		{"chenxinghe", "陈星河", "SBX1003", "sbx-u-1003", "SBX_TEAM_MOTION"},
+		{"zhoujiahe", "周嘉禾", "SBX1004", "sbx-u-1004", "SBX_DEPT_TRADE"},
+		{"suqinglan", "苏清澜", "SBX1005", "sbx-u-1005", "SBX_TEAM_GW"},
+		{"xuzhiwei", "许知微", "SBX1007", "sbx-u-1007", "SBX_DEPT_RISK"},
+		{"shenmobai", "沈墨白", "SBX1008", "sbx-u-1008", "SBX_TEAM_RISK"},
+		{"wangsiyuan", "王思源", "SBX1009", "sbx-u-1009", "SBX_TEAM_MOTION"},
+		{"zhaozimo", "赵子墨", "SBX1010", "sbx-u-1010", "SBX_TEAM_GW"},
+		{"wumingzhe", "吴明哲", "SBX1012", "sbx-u-1012", "SBX_TEAM_RISK"},
+		{"guchangan", "顾长安", "SBX1013", "sbx-u-1013", "SBX_TEAM_ACCOUNT"},
+		{"xieyunshu", "谢云舒", "SBX1014", "sbx-u-1014", "SBX_TEAM_INVENTORY"},
+		{"songqinghuan", "宋清欢", "SBX1015", "sbx-u-1015", "SBX_TEAM_PAYMENT"},
+		{"hemingze", "何明泽", "SBX1016", "sbx-u-1016", "SBX_TEAM_ACCOUNT"},
+		{"linqingya", "林清雅", "SBX1017", "sbx-u-1017", "SBX_TEAM_INVENTORY"},
+		{"gaoyuchen", "高宇晨", "SBX1018", "sbx-u-1018", "SBX_TEAM_PAYMENT"},
+	}
+
+	usersByEmp := make(map[string]models.User, len(userDefs))
+	for _, sp := range userDefs {
+		email := sp.username + "@sandbox.local"
+		var u models.User
+		err := db.WithContext(ctx).Where("email = ?", email).First(&u).Error
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			dept := org.deptOrDefault(sp.deptCode)
+			deptID := dept.ID
+			uidCopy := sp.uniqueID
+			u = models.User{
+				UniqueID:     &uidCopy,
+				EmployeeID:   sp.empID,
+				EmployeeType: "FTE",
+				Email:        email,
+				Username:     sp.username,
+				Name:         sp.name,
+				Password:     "!disabled-sandbox-account!",
+				RegMethod:    "sandbox",
+				IsActive:     true,
+				Roles:        datatypes.JSON(`["user"]`),
+				DepartmentID: &deptID,
+				IDPath:       dept.IDPath,
+				DeptPath:     dept.DeptPath,
+			}
+			if cErr := db.WithContext(ctx).Create(&u).Error; cErr != nil {
+				return nil, fmt.Errorf("创建沙箱用户 %s 失败: %w", sp.username, cErr)
+			}
+		} else if err != nil {
+			return nil, fmt.Errorf("查询沙箱用户 %s 失败: %w", sp.username, err)
+		}
+		org.usersByName[sp.username] = u
+		usersByEmp[sp.empID] = u
+		if org.fallbackID == 0 {
+			org.fallbackID = u.ID
+		}
+	}
+
+	// 若部门缺少负责人，补齐 LeaderID / ManagerEmpNo
+	for _, sp := range deptDefs {
+		dept, ok := org.deptsByCode[sp.code]
+		if !ok || (dept.LeaderID != nil && *dept.LeaderID > 0) {
+			continue
+		}
+		leader, ok := usersByEmp[sp.leaderEmp]
+		if !ok {
+			continue
+		}
+		if uErr := db.WithContext(ctx).Model(&models.Department{}).Where("id = ?", dept.ID).Updates(map[string]any{
+			"leader_id":      leader.ID,
+			"manager_emp_no": leader.EmployeeID,
+		}).Error; uErr != nil {
+			return nil, fmt.Errorf("更新沙箱部门 %s 负责人失败: %w", sp.code, uErr)
+		}
+	}
+
+	return org, nil
+}
+
+// ensureSandboxArchElement 按 (type, identifier, parent_id) 精确查找或创建节点，
+// 避免 SANDBOX_DEMO 与 CODE_SANDBOX 下的同名子系统（如 SBX_TRADE）互相覆盖。
 func ensureSandboxArchElement(ctx context.Context, db *gorm.DB, elemType, identifier, nameCn string, parentID *uint, ownerID uint, desc string) (models.PlatformArchElement, error) {
 	var el models.PlatformArchElement
-	err := db.WithContext(ctx).Where("type = ? AND identifier = ?", elemType, identifier).First(&el).Error
+	q := db.WithContext(ctx).Where("type = ? AND identifier = ?", elemType, identifier)
+	if parentID == nil {
+		q = q.Where("parent_id IS NULL")
+	} else {
+		q = q.Where("parent_id = ?", *parentID)
+	}
+	err := q.First(&el).Error
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		el = models.PlatformArchElement{
 			Type:        elemType,
@@ -208,11 +440,20 @@ func ensureSandboxArchElement(ctx context.Context, db *gorm.DB, elemType, identi
 	if err != nil {
 		return el, err
 	}
+	if uErr := db.WithContext(ctx).Model(&el).Updates(map[string]any{
+		"name_cn":     nameCn,
+		"owner_id":    ownerID,
+		"description": desc,
+	}).Error; uErr != nil {
+		return el, fmt.Errorf("更新平台架构节点 %s/%s 失败: %w", elemType, identifier, uErr)
+	}
+	el.OwnerID = &ownerID
 	return el, nil
 }
 
-func ensureSandboxTreeBase(ctx context.Context, db *gorm.DB, uid uint, summary *SeedSummary) (models.PlatformArchElement, map[string]models.PlatformArchElement, map[string]models.PlatformArchElement, error) {
-	productEl, err := ensureSandboxArchElement(ctx, db, models.ArchElemTypeProduct, "SANDBOX_DEMO", "沙箱演示产品", nil, uid, "code-contract 本地沙箱数字孪生产品域")
+func ensureSandboxTreeBase(ctx context.Context, db *gorm.DB, org *sandboxOrg, summary *SeedSummary) (models.PlatformArchElement, map[string]models.PlatformArchElement, map[string]models.PlatformArchElement, error) {
+	prodOwner := org.ownerOrDefault("zhangmingyuan")
+	productEl, err := ensureSandboxArchElement(ctx, db, models.ArchElemTypeProduct, "SANDBOX_DEMO", "沙箱演示产品", nil, prodOwner.ID, "code-contract 本地沙箱数字孪生产品域")
 	if err != nil {
 		return models.PlatformArchElement{}, nil, nil, err
 	}
@@ -222,24 +463,26 @@ func ensureSandboxTreeBase(ctx context.Context, db *gorm.DB, uid uint, summary *
 		Code  string
 		Name  string
 		Layer int
+		Owner string
 		Desc  string
 	}{
-		{"SBX_PLATFORM", "沙箱公共基础域", 1, "公共类型与多实现契约定义库"},
-		{"SBX_ASSET", "沙箱账户资产域", 2, "用户钱包与账户余额服务"},
-		{"SBX_FULFILL", "沙箱库存履约域", 2, "商品 SKU 库存锁定与履约"},
-		{"SBX_PAYMENT", "沙箱支付渠道域", 2, "多实现支付网关集群"},
-		{"SBX_TRADE", "沙箱交易网关域", 3, "电商订单聚合与 Saga 编排"},
-		{"SBX_FABCTRL", "沙箱设备控制域", 2, "脱敏 uService 晶圆运动与光学控制"},
+		{"SBX_PLATFORM", "沙箱公共基础域", 1, "zhangmingyuan", "公共类型与多实现契约定义库"},
+		{"SBX_ASSET", "沙箱账户资产域", 2, "guchangan", "用户钱包与账户余额服务"},
+		{"SBX_FULFILL", "沙箱库存履约域", 2, "xieyunshu", "商品 SKU 库存锁定与履约"},
+		{"SBX_PAYMENT", "沙箱支付渠道域", 2, "songqinghuan", "多实现支付网关集群"},
+		{"SBX_TRADE", "沙箱交易网关域", 3, "suqinglan", "电商订单聚合与 Saga 编排"},
+		{"SBX_FABCTRL", "沙箱设备控制域", 2, "linzhiyuan", "脱敏 uService 晶圆运动与光学控制"},
 	}
 
 	subByCode := make(map[string]models.PlatformArchElement, len(subSpecs))
 	fgBySubCode := make(map[string]models.PlatformArchElement, len(subSpecs))
 	for _, sp := range subSpecs {
-		sub, sErr := ensureSandboxArchElement(ctx, db, models.ArchElemTypeSubsystem, sp.Code, sp.Name, &productEl.ID, uid, sp.Desc)
+		owner := org.ownerOrDefault(sp.Owner)
+		sub, sErr := ensureSandboxArchElement(ctx, db, models.ArchElemTypeSubsystem, sp.Code, sp.Name, &productEl.ID, owner.ID, sp.Desc)
 		if sErr != nil {
 			return productEl, nil, nil, sErr
 		}
-		prof, pErr := models.EnsureArchProfile(db.WithContext(ctx), productID, sub, uid)
+		prof, pErr := models.EnsureArchProfile(db.WithContext(ctx), productID, sub, owner.ID)
 		if pErr != nil {
 			return productEl, nil, nil, pErr
 		}
@@ -252,7 +495,7 @@ func ensureSandboxTreeBase(ctx context.Context, db *gorm.DB, uid uint, summary *
 		summary.SubsystemsUpserted++
 
 		fgCode := sp.Code + "_ROOT"
-		fg, fErr := ensureSandboxArchElement(ctx, db, models.ArchElemTypeGroup, fgCode, sp.Name+"核心组", &sub.ID, uid, sp.Desc)
+		fg, fErr := ensureSandboxArchElement(ctx, db, models.ArchElemTypeGroup, fgCode, sp.Name+"核心组", &sub.ID, owner.ID, sp.Desc)
 		if fErr != nil {
 			return productEl, nil, nil, fErr
 		}
@@ -264,7 +507,7 @@ func ensureSandboxTreeBase(ctx context.Context, db *gorm.DB, uid uint, summary *
 func seedSandboxArchitecture(
 	ctx context.Context,
 	db *gorm.DB,
-	uid uint,
+	org *sandboxOrg,
 	productEl models.PlatformArchElement,
 	subByCode map[string]models.PlatformArchElement,
 	fgBySubCode map[string]models.PlatformArchElement,
@@ -273,6 +516,7 @@ func seedSandboxArchitecture(
 	summary *SeedSummary,
 ) error {
 	productID := productEl.ID
+	uid := org.ownerOrDefault("zhangmingyuan").ID
 
 	procByCode := make(map[string]models.ArchProcess)
 	if seedBindings {
@@ -360,18 +604,26 @@ func seedSandboxArchitecture(
 		RepoName     string
 		Subdirectory string
 		Artifacts    string
+		FDCode       string
+		Owner        string
+		Devs         []string
 		Desc         string
 	}{
-		{"SBX_COMMON_LIB", "电商公共基础类型库", "SBX_PLATFORM", false, models.ModuleKindContractLib, nil, "sandbox-common-base", "demo/proto", "", "提供 OrderStatusEnum 与 TraceAuditMeta"},
-		{"SBX_PAYMENT_LIB", "统一支付多实现契约库", "SBX_PLATFORM", false, models.ModuleKindContractLib, nil, "sandbox-common-base", "demo/proto", "", "定义 demo.payment.PaymentService 接口契约"},
-		{"SBX_COMMON_AUTH", "公共鉴权动态库组件", "SBX_PLATFORM", false, models.ModuleKindBusiness, []string{"sbx-sut-order", "sbx-backend-account", "sbx-backend-inventory"}, "", "", "libcommon_auth.so:SCH;common-auth", "跨子系统复用的 N:M 公共认证组件"},
-		{"SBX_ORDER_CORE", "订单聚合编排模块", "SBX_TRADE", false, models.ModuleKindBusiness, []string{"sbx-sut-order"}, "sandbox-order-gateway", "demo/proto", "sut-order:SCH", "对外提供 OrderService-OrderService (demo.order.OrderService)"},
-		{"SBX_GATEWAY_DIRECT", "直挂网关入口模块", "SBX_TRADE", true, models.ModuleKindBusiness, nil, "sandbox-order-gateway", "", "gateway-edge:SCH", "直接挂载在子系统下的 3 级直属模块样本"},
-		{"SBX_ACCOUNT_CORE", "账户资产核心模块", "SBX_ASSET", false, models.ModuleKindBusiness, []string{"sbx-backend-account"}, "sandbox-account-svc", "demo/proto", "backend-account:SCH", "对外提供 AccountService-AccountService (demo.account.AccountService)"},
-		{"SBX_INVENTORY_CORE", "库存履约核心模块", "SBX_FULFILL", false, models.ModuleKindBusiness, []string{"sbx-backend-inventory"}, "sandbox-inventory-svc", "demo/proto", "backend-inventory:SCH", "对外提供 InventoryService-InventoryService (demo.inventory.InventoryService)"},
-		{"SBX_PAYMENT_ALIPAY", "支付宝实现模块", "SBX_PAYMENT", false, models.ModuleKindBusiness, []string{"sbx-payment-alipay"}, "sandbox-payment-alipay", "demo/payment/alipay", "alipay-channel:SCH;backend-payment", "PaymentService-Alipay (Alipay) 实现"},
-		{"SBX_PAYMENT_WECHAT", "微信实现模块", "SBX_PAYMENT", false, models.ModuleKindBusiness, []string{"sbx-payment-wechat"}, "sandbox-payment-wechat", "demo/payment/wechat", "wechat-channel:SCH;backend-payment", "PaymentService-WeChat (WeChat) 实现"},
-		{"SBX_MOTION_CORE", "晶圆运动控制模块", "SBX_FABCTRL", false, models.ModuleKindBusiness, []string{"sbx-motion-ctrl"}, "sandbox-fab-motion", "motion", "fab-motion-ctrl:SCH", "预留模块，用于体验认领 StageMotionService"},
+		{"SBX_COMMON_LIB", "电商公共基础类型库", "SBX_PLATFORM", false, models.ModuleKindContractLib, nil, "sandbox-common-base", "demo/proto", "", "FD0401", "zhangmingyuan", []string{"zhangmingyuan", "linzhiyuan"}, "提供 OrderStatusEnum 与 TraceAuditMeta"},
+		{"SBX_PAYMENT_LIB", "统一支付多实现契约库", "SBX_PLATFORM", false, models.ModuleKindContractLib, nil, "sandbox-common-base", "demo/proto", "", "FD0402", "zhangmingyuan", []string{"zhangmingyuan", "songqinghuan"}, "定义 demo.payment.PaymentService 接口契约"},
+		{"SBX_COMMON_AUTH", "公共鉴权动态库组件", "SBX_PLATFORM", false, models.ModuleKindBusiness, []string{"sbx-sut-order", "sbx-backend-account", "sbx-backend-inventory"}, "", "", "libcommon_auth.so:SCH;common-auth", "FD0403", "zhangmingyuan", []string{"zhangmingyuan"}, "跨子系统复用的 N:M 公共认证组件"},
+		{"SBX_ORDER_CORE", "订单聚合编排模块", "SBX_TRADE", false, models.ModuleKindBusiness, []string{"sbx-sut-order"}, "sandbox-order-gateway", "demo/proto", "sut-order:SCH", "FD0404", "suqinglan", []string{"suqinglan", "zhaozimo"}, "对外提供 OrderService-OrderService (demo.order.OrderService)"},
+		{"SBX_GATEWAY_DIRECT", "直挂网关入口模块", "SBX_TRADE", true, models.ModuleKindBusiness, nil, "sandbox-order-gateway", "", "gateway-edge:SCH", "FD0405", "suqinglan", []string{"suqinglan"}, "直接挂载在子系统下的 3 级直属模块样本"},
+		{"SBX_ACCOUNT_CORE", "账户资产核心模块", "SBX_ASSET", false, models.ModuleKindBusiness, []string{"sbx-backend-account"}, "sandbox-account-svc", "demo/proto", "backend-account:SCH", "FD0406", "guchangan", []string{"guchangan", "hemingze"}, "对外提供 AccountService-AccountService (demo.account.AccountService)"},
+		{"SBX_INVENTORY_CORE", "库存履约核心模块", "SBX_FULFILL", false, models.ModuleKindBusiness, []string{"sbx-backend-inventory"}, "sandbox-inventory-svc", "demo/proto", "backend-inventory:SCH", "FD0407", "xieyunshu", []string{"xieyunshu", "linqingya"}, "对外提供 InventoryService-InventoryService (demo.inventory.InventoryService)"},
+		{"SBX_PAYMENT_ALIPAY", "支付宝实现模块", "SBX_PAYMENT", false, models.ModuleKindBusiness, []string{"sbx-payment-alipay"}, "sandbox-payment-alipay", "demo/payment/alipay", "alipay-channel:SCH;backend-payment", "FD0408", "songqinghuan", []string{"songqinghuan", "gaoyuchen"}, "PaymentService-Alipay (Alipay) 实现"},
+		{"SBX_PAYMENT_WECHAT", "微信实现模块", "SBX_PAYMENT", false, models.ModuleKindBusiness, []string{"sbx-payment-wechat"}, "sandbox-payment-wechat", "demo/payment/wechat", "wechat-channel:SCH;backend-payment", "FD0409", "gaoyuchen", []string{"gaoyuchen", "songqinghuan"}, "PaymentService-WeChat (WeChat) 实现"},
+		{"SBX_MOTION_CORE", "晶圆运动控制模块", "SBX_FABCTRL", false, models.ModuleKindBusiness, []string{"sbx-motion-ctrl"}, "sandbox-fab-motion", "motion", "fab-motion-ctrl:SCH", "FD0410", "chenxinghe", []string{"chenxinghe", "wangsiyuan"}, "预留模块，用于体验认领 StageMotionService"},
+		{"SBX_OPTICS_CORE", "光学对准控制模块", "SBX_FABCTRL", false, models.ModuleKindBusiness, nil, "sandbox-fab-optics", "pg", "fab-optics-ctrl:SCH", "FD0411", "linzhiyuan", []string{"linzhiyuan", "chenxinghe"}, "光学对准与边界保护样本模块"},
+		{"SBX_SENSOR_COPY", "传感器副本比对模块", "SBX_FABCTRL", false, models.ModuleKindBusiness, nil, "sandbox-fab-sensor-copy", "pg", "fab-sensor-copy:SCH", "FD0412", "wangsiyuan", []string{"wangsiyuan", "chenxinghe"}, "等价与不等价契约冲突副本样本"},
+		{"SBX_FAB_BROKEN", "异常语法隔离样本模块", "SBX_FABCTRL", false, models.ModuleKindBusiness, nil, "sandbox-fab-broken", "pg", "fab-broken-svc:SCH", "FD0413", "wangsiyuan", []string{"wangsiyuan"}, "Stage B 语法门禁隔离样本"},
+		{"SBX_NO_PROTO_APP", "无契约应用模块", "SBX_PLATFORM", false, models.ModuleKindBusiness, nil, "sandbox-no-proto-app", "PG", "no-proto-app:SCH", "FD0414", "shenmobai", []string{"shenmobai", "wumingzhe"}, "大写 PG 目录忽略与晋升测试样本"},
+		{"SBX_MISSING_CACHE", "缺失缓存样本模块", "SBX_TRADE", false, models.ModuleKindBusiness, nil, "sandbox-missing-cache", "pg", "missing-cache-svc:SCH", "FD0415", "zhaozimo", []string{"zhaozimo", "suqinglan"}, "本地缓存缺失快速报错样本"},
 	}
 	modByCode := make(map[string]models.PlatformArchElement, len(modSpecs))
 	for _, sp := range modSpecs {
@@ -379,7 +631,8 @@ func seedSandboxArchitecture(
 		if sp.DirectToSub {
 			parent = subByCode[sp.SubCode]
 		}
-		m, mErr := ensureSandboxArchElement(ctx, db, models.ArchElemTypeModule, sp.Code, sp.Name, &parent.ID, uid, sp.Desc)
+		modOwner := org.ownerOrDefault(sp.Owner)
+		m, mErr := ensureSandboxArchElement(ctx, db, models.ArchElemTypeModule, sp.Code, sp.Name, &parent.ID, modOwner.ID, sp.Desc)
 		if mErr != nil {
 			return mErr
 		}
@@ -390,14 +643,28 @@ func seedSandboxArchitecture(
 				repoPtr = &rCopy
 			}
 		}
+		devKeys := make([]string, 0, len(sp.Devs))
+		for _, dn := range sp.Devs {
+			du := org.ownerOrDefault(dn)
+			if du.ID > 0 {
+				devKeys = append(devKeys, strconv.FormatUint(uint64(du.ID), 10))
+			}
+		}
+		devRaw, _ := json.Marshal(devKeys)
 		_ = db.WithContext(ctx).Model(&m).Updates(map[string]any{
-			"artifacts":    sp.Artifacts,
-			"repo_id":      repoPtr,
-			"subdirectory": sp.Subdirectory,
+			"artifacts":          sp.Artifacts,
+			"repo_id":            repoPtr,
+			"subdirectory":       sp.Subdirectory,
+			"fd_code":            sp.FDCode,
+			"owner_id":           modOwner.ID,
+			"related_developers": datatypes.JSON(devRaw),
 		}).Error
 		m.Artifacts = sp.Artifacts
 		m.RepoID = repoPtr
 		m.Subdirectory = sp.Subdirectory
+		m.FDCode = sp.FDCode
+		m.OwnerID = &modOwner.ID
+		m.RelatedDevelopers = datatypes.JSON(devRaw)
 
 		mProf, pErr := models.EnsureArchProfile(db.WithContext(ctx), productID, m, uid)
 		if pErr != nil {
@@ -889,7 +1156,34 @@ func CleanSandboxDB(ctx context.Context, db *gorm.DB, codesDir, protosDir string
 			}
 		}
 		var sbxModIDs []uint
-		_ = tx.Model(&models.PlatformArchElement{}).Where("type = ? AND identifier LIKE ?", models.ArchElemTypeModule, "SBX_%").Pluck("id", &sbxModIDs).Error
+		var sbxOtherElemIDs []uint
+		if sbxProduct.ID > 0 {
+			levels := [][]uint{{sbxProduct.ID}}
+			frontier := []uint{sbxProduct.ID}
+			for len(frontier) > 0 {
+				var children []uint
+				if err := tx.Model(&models.PlatformArchElement{}).Where("parent_id IN ?", frontier).Pluck("id", &children).Error; err != nil {
+					return err
+				}
+				if len(children) == 0 {
+					break
+				}
+				levels = append(levels, children)
+				frontier = children
+			}
+			var allSubtreeIDs []uint
+			for _, lvl := range levels {
+				allSubtreeIDs = append(allSubtreeIDs, lvl...)
+			}
+			if len(allSubtreeIDs) > 0 {
+				_ = tx.Model(&models.PlatformArchElement{}).
+					Where("id IN ? AND type = ?", allSubtreeIDs, models.ArchElemTypeModule).
+					Pluck("id", &sbxModIDs).Error
+				_ = tx.Model(&models.PlatformArchElement{}).
+					Where("id IN ? AND type <> ?", allSubtreeIDs, models.ArchElemTypeModule).
+					Pluck("id", &sbxOtherElemIDs).Error
+			}
+		}
 		if len(sbxModIDs) > 0 {
 			if err := tx.Where("consumer_element_id IN ? OR provider_element_id IN ?", sbxModIDs, sbxModIDs).Delete(&models.ModuleDependency{}).Error; err != nil {
 				return err
@@ -920,10 +1214,6 @@ func CleanSandboxDB(ctx context.Context, db *gorm.DB, codesDir, protosDir string
 			}
 			summary.ArchModulesDeleted = res.RowsAffected
 		}
-		var sbxOtherElemIDs []uint
-		_ = tx.Model(&models.PlatformArchElement{}).
-			Where("identifier LIKE ? OR (type = ? AND identifier = ?)", "SBX_%", models.ArchElemTypeProduct, "SANDBOX_DEMO").
-			Pluck("id", &sbxOtherElemIDs).Error
 		if len(sbxOtherElemIDs) > 0 {
 			_ = tx.Where("arch_element_id IN ?", sbxOtherElemIDs).Delete(&models.ArchProfile{}).Error
 			_ = tx.Where("type = ? AND id IN ?", models.ArchElemTypeGroup, sbxOtherElemIDs).Delete(&models.PlatformArchElement{}).Error

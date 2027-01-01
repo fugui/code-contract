@@ -351,20 +351,58 @@ func TestSeedSandboxDB_ProductIsolation_Artifacts_And_OptionalBindings(t *testin
 	}
 	db := testutil.SetupContractDB(t)
 
-	// 另造一个独立产品验证 CleanSandboxDB 不会误删其他产品数据
+	// 另造独立产品与同名前缀子系统 CODE_SANDBOX/SBX_TRADE，验证不会互相碰撞且 CleanSandboxDB 绝不误删
 	otherProd := models.PlatformArchElement{Identifier: "KEEP_OTHER_PROD", NameCn: "保留产品", NameEn: "KEEP_OTHER_PROD", Type: models.ArchElemTypeProduct}
 	if err := db.Create(&otherProd).Error; err != nil {
 		t.Fatalf("create otherProd failed: %v", err)
 	}
+	codeSandboxProd := models.PlatformArchElement{Identifier: "CODE_SANDBOX", NameCn: "现网仿真靶场", NameEn: "CODE_SANDBOX", Type: models.ArchElemTypeProduct}
+	if err := db.Create(&codeSandboxProd).Error; err != nil {
+		t.Fatalf("create CODE_SANDBOX failed: %v", err)
+	}
+	codeSandboxTrade := models.PlatformArchElement{Identifier: "SBX_TRADE", NameCn: "交易结算子系统", NameEn: "SBX_TRADE", Type: models.ArchElemTypeSubsystem, ParentID: &codeSandboxProd.ID}
+	if err := db.Create(&codeSandboxTrade).Error; err != nil {
+		t.Fatalf("create CODE_SANDBOX/SBX_TRADE failed: %v", err)
+	}
 
 	fixtures := StandardFixtures()
-	// 1. 默认 SeedBindings=false：创建 SANDBOX_DEMO（含直挂模块、N:M 公共模块、artifacts 与 repositories.subsystem_id），物理进程与绑定留白
+	// 1. 默认 SeedBindings=false：创建 SANDBOX_DEMO（含直挂模块、N:M 公共模块、artifacts 与多部门/多负责人），物理进程与绑定留白
 	sum1, err := SeedSandboxDB(context.Background(), db, fixtures, SeedOptions{})
 	if err != nil {
 		t.Fatalf("SeedSandboxDB(default) failed: %v", err)
 	}
-	if sum1.SubsystemsUpserted != 6 || sum1.ModulesUpserted < 10 {
+	if sum1.SubsystemsUpserted != 6 || sum1.ModulesUpserted < 15 {
 		t.Fatalf("unexpected SeedSummary: %+v", sum1)
+	}
+
+	// 验证 sandbox-account-svc 与 sandbox-payment-alipay 已分配真实部门/负责人且绑定模块
+	for _, tc := range []struct {
+		repoName string
+		deptName string
+		username string
+	}{
+		{"sandbox-common-base", "仿真研发中心", "zhangmingyuan"},
+		{"sandbox-account-svc", "账户资产研发组", "guchangan"},
+		{"sandbox-payment-alipay", "支付渠道研发组", "songqinghuan"},
+		{"sandbox-fab-optics", "精密装备软件部", "linzhiyuan"},
+	} {
+		var r models.Repository
+		if err := db.Where("name = ?", tc.repoName).First(&r).Error; err != nil {
+			t.Fatalf("missing repo %s: %v", tc.repoName, err)
+		}
+		var d models.Department
+		if err := db.First(&d, *r.DepartmentID).Error; err != nil || d.Name != tc.deptName {
+			t.Fatalf("repo %s dept mismatch: want=%s got=%+v err=%v", tc.repoName, tc.deptName, d, err)
+		}
+		var u models.User
+		if err := db.First(&u, r.OwnerID).Error; err != nil || u.Username != tc.username {
+			t.Fatalf("repo %s owner mismatch: want=%s got=%+v err=%v", tc.repoName, tc.username, u, err)
+		}
+		var modCnt int64
+		db.Model(&models.PlatformArchElement{}).Where("repo_id = ?", r.ID).Count(&modCnt)
+		if modCnt == 0 {
+			t.Fatalf("repo %s should bind at least 1 arch module", tc.repoName)
+		}
 	}
 
 	var sbxProd models.PlatformArchElement
@@ -404,15 +442,17 @@ func TestSeedSandboxDB_ProductIsolation_Artifacts_And_OptionalBindings(t *testin
 		t.Fatalf("SeedBindings=true 期望 SBX_COMMON_AUTH 绑定 3 个进程，实际 %d", commonBindCnt)
 	}
 
-	// 3. CleanSandboxDB 精准清理 SANDBOX_DEMO 且保留 KEEP_OTHER_PROD
+	// 3. CleanSandboxDB 精准清理 SANDBOX_DEMO 且保留 KEEP_OTHER_PROD 与 CODE_SANDBOX/SBX_TRADE
 	if _, err := CleanSandboxDB(context.Background(), db, t.TempDir(), ""); err != nil {
 		t.Fatalf("CleanSandboxDB failed: %v", err)
 	}
-	var keepCnt, sbxCnt int64
+	var keepCnt, sbxCnt, codeSbxProdCnt, codeSbxTradeCnt int64
 	db.Model(&models.PlatformArchElement{}).Where("identifier = ?", "KEEP_OTHER_PROD").Count(&keepCnt)
 	db.Model(&models.PlatformArchElement{}).Where("identifier = ?", "SANDBOX_DEMO").Count(&sbxCnt)
-	if keepCnt != 1 || sbxCnt != 0 {
-		t.Fatalf("CleanSandboxDB 产品隔离异常: keep=%d sbx=%d", keepCnt, sbxCnt)
+	db.Model(&models.PlatformArchElement{}).Where("identifier = ?", "CODE_SANDBOX").Count(&codeSbxProdCnt)
+	db.Model(&models.PlatformArchElement{}).Where("id = ?", codeSandboxTrade.ID).Count(&codeSbxTradeCnt)
+	if keepCnt != 1 || sbxCnt != 0 || codeSbxProdCnt != 1 || codeSbxTradeCnt != 1 {
+		t.Fatalf("CleanSandboxDB 产品隔离异常: keep=%d sbx=%d code_sbx=%d code_sbx_trade=%d", keepCnt, sbxCnt, codeSbxProdCnt, codeSbxTradeCnt)
 	}
 }
 
